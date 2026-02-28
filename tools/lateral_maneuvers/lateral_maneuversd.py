@@ -14,18 +14,19 @@ import collections
 import numpy as np
 
 from cereal import messaging, car
+from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
 # curve detection
-MIN_CURVATURE = 0.003       # 1/m (~333m radius), skip straights
+MIN_CURVATURE = 0.001       # 1/m (~1000m radius), catches gentle highway curves
 MAX_CURVATURE_STD = 0.001   # 1/m, max std to consider "steady"
 DETECT_SECONDS = 2.0        # seconds of steady curvature to trigger
 MIN_SPEED = 5.0             # m/s (~11 mph)
 
 # hold phase
-HOLD_SECONDS = 5.0          # how long to hold the locked curvature
+HOLD_SECONDS = 3.0          # how long to hold the locked curvature
 
 # cooldown
 COOLDOWN_SECONDS = 3.0      # wait between segments
@@ -123,13 +124,14 @@ def main():
     long_plan_send.valid = sm.all_checks()
     longitudinalPlan = long_plan_send.longitudinalPlan
 
-    # maintain current speed
+    # maintain cruise set speed
+    v_cruise = sm['carState'].vCruise * CV.KPH_TO_MS
     longitudinalPlan.aTarget = 0.0
     longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = True
     longitudinalPlan.hasLead = True
-    longitudinalPlan.speeds = [max(v_ego, 0.2)]
+    longitudinalPlan.speeds = [max(v_cruise, 0.2)]
     pm.send('longitudinalPlan', long_plan_send)
 
     assistance_send = messaging.new_message('driverAssistance')
