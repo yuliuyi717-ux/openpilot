@@ -67,7 +67,7 @@ def main():
       # holding phase: command the locked curvature
       hold_frames -= 1
       curvature = locked_curvature
-      plan_send.valid = sm.all_checks()
+      plan_send.valid = True
 
       radius = abs(1.0 / locked_curvature) if abs(locked_curvature) > 1e-6 else float('inf')
       direction = 'right' if locked_curvature > 0 else 'left'

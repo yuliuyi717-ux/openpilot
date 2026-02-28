@@ -107,8 +107,8 @@ def report(platform, route, _description, CP, ID, maneuvers):
       ax[1].set_ylabel('Velocity (m/s)')
       ax[1].legend()
 
-      ax[2].plot(t_carControl, latActive, label='latActive', linewidth=6)
-      ax[3].plot(t_carState, [m.steeringPressed for m in carState], label='steeringPressed', linewidth=6)
+      ax[2].plot(t_carState, [m.steeringPressed for m in carState], label='steeringPressed', linewidth=6)
+      ax[3].plot(t_carControl, latActive, label='latActive', linewidth=6)
       for i in (2, 3):
         ax[i].set_yticks([0, 1], minor=False)
         ax[i].set_ylim(-1, 2)
