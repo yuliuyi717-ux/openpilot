@@ -93,9 +93,8 @@ def report(platform, route, _description, CP, ID, maneuvers):
       ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
 
       ax[0].grid(linewidth=4)
-      ax[0].plot(t_lateralPlan, [m.desiredCurvature for m in lateralPlan], label='lateralManeuverPlan.desiredCurvature', linewidth=6)
-      ax[0].plot(t_controlsState, [m.desiredCurvature for m in controlsState], label='controlsState.desiredCurvature', linewidth=6)
-      ax[0].plot(t_controlsState, [m.curvature for m in controlsState], label='controlsState.curvature', linewidth=6)
+      ax[0].axhline(y=target_curvature, color='C0', linewidth=6, label='desiredCurvature')
+      ax[0].plot(t_controlsState, [m.curvature for m in controlsState], label='actualCurvature', linewidth=6)
       ax[0].set_ylabel('Curvature (1/m)')
       ax[0].legend(prop={'size': 30})
 
