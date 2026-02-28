@@ -155,7 +155,7 @@ if __name__ == '__main__':
   if '/' in args.route or '|' in args.route:
     lr = LogReader(args.route)
   else:
-    segs = [seg for seg in os.listdir(Paths.log_root()) if args.route in seg]
+    segs = sorted([seg for seg in os.listdir(Paths.log_root()) if args.route in seg])
     lr = LogReader([os.path.join(Paths.log_root(), seg, 'rlog.zst') for seg in segs])
 
   CP = lr.first('carParams')

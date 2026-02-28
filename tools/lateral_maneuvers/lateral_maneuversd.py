@@ -1,115 +1,38 @@
 #!/usr/bin/env python3
+"""
+Lateral maneuver daemon — detect-lock-hold on natural curves.
+
+Monitors actual vehicle curvature during normal driving. When a steady
+curve is detected (constant curvature for DETECT_SECONDS), locks that
+curvature and holds it for HOLD_SECONDS. This gives a clean constant
+reference signal to measure lateral tracking quality against.
+
+The more curvy roads the driver covers, the more data points across
+different radii and speeds the report collects.
+"""
+import collections
 import numpy as np
-from dataclasses import dataclass
 
 from cereal import messaging, car
-from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
+# curve detection
+MIN_CURVATURE = 0.003       # 1/m (~333m radius), skip straights
+MAX_CURVATURE_STD = 0.001   # 1/m, max std to consider "steady"
+DETECT_SECONDS = 2.0        # seconds of steady curvature to trigger
+MIN_SPEED = 5.0             # m/s (~11 mph)
 
-@dataclass
-class Action:
-  curvature_bp: list[float]  # 1/m
-  time_bp: list[float]       # seconds
+# hold phase
+HOLD_SECONDS = 5.0          # how long to hold the locked curvature
 
-  def __post_init__(self):
-    assert len(self.curvature_bp) == len(self.time_bp)
+# cooldown
+COOLDOWN_SECONDS = 3.0      # wait between segments
 
-
-@dataclass
-class Maneuver:
-  description: str
-  actions: list[Action]
-  repeat: int = 0
-  initial_speed: float = 0.  # m/s
-
-  _active: bool = False
-  _finished: bool = False
-  _action_index: int = 0
-  _action_frames: int = 0
-  _ready_cnt: int = 0
-  _repeated: int = 0
-
-  def get_curvature(self, v_ego: float, lat_active: bool) -> float:
-    ready = abs(v_ego - self.initial_speed) < 0.3 and lat_active
-    self._ready_cnt = (self._ready_cnt + 1) if ready else 0
-
-    if self._ready_cnt > (3. / DT_MDL):
-      self._active = True
-
-    if not self._active:
-      return 0.
-
-    action = self.actions[self._action_index]
-    action_curvature = np.interp(self._action_frames * DT_MDL, action.time_bp, action.curvature_bp)
-
-    self._action_frames += 1
-
-    # reached duration of action
-    if self._action_frames > (action.time_bp[-1] / DT_MDL):
-      # next action
-      if self._action_index < len(self.actions) - 1:
-        self._action_index += 1
-        self._action_frames = 0
-      # repeat maneuver
-      elif self._repeated < self.repeat:
-        self._repeated += 1
-        self._action_index = 0
-        self._action_frames = 0
-        self._active = False
-      # finish maneuver
-      else:
-        self._finished = True
-
-    return float(action_curvature)
-
-  @property
-  def finished(self):
-    return self._finished
-
-  @property
-  def active(self):
-    return self._active
-
-
-MANEUVERS = [
-  Maneuver(
-    "S-curve weave",
-    [
-      Action([0.0, 0.02], [0.0, 1.0]),
-      Action([0.02, 0.02], [0.0, 1.5]),
-      Action([0.02, -0.02], [0.0, 2.5]),
-      Action([-0.02, -0.02], [0.0, 1.5]),
-      Action([-0.02, 0.0], [0.0, 1.0]),
-    ],
-    repeat=2,
-    initial_speed=25. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "steady right curve",
-    [
-      Action([0.0, 0.015], [0.0, 1.5]),
-      Action([0.015, 0.015], [0.0, 3.0]),
-      Action([0.015, 0.0], [0.0, 1.5]),
-    ],
-    repeat=2,
-    initial_speed=25. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "double lane change",
-    [
-      Action([0.0, 0.015], [0.0, 0.8]),
-      Action([0.015, 0.015], [0.0, 1.2]),
-      Action([0.015, -0.015], [0.0, 1.5]),
-      Action([-0.015, -0.015], [0.0, 1.2]),
-      Action([-0.015, 0.0], [0.0, 0.8]),
-    ],
-    repeat=2,
-    initial_speed=25. * CV.MPH_TO_MS,
-  ),
-]
+DETECT_FRAMES = int(DETECT_SECONDS / DT_MDL)
+HOLD_FRAMES = int(HOLD_SECONDS / DT_MDL)
+COOLDOWN_FRAMES = int(COOLDOWN_SECONDS / DT_MDL)
 
 
 def main():
@@ -120,64 +43,99 @@ def main():
   sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2'], poll='modelV2')
   pm = messaging.PubMaster(['lateralManeuverPlan', 'longitudinalPlan', 'driverAssistance', 'alertDebug'])
 
-  maneuvers = iter(MANEUVERS)
-  maneuver = None
+  curvature_history = collections.deque(maxlen=DETECT_FRAMES)
+  locked_curvature = 0.0
+  hold_frames = 0
+  cooldown_frames = 0
+  segment_count = 0
 
   while True:
     sm.update()
 
-    if maneuver is None:
-      maneuver = next(maneuvers, None)
+    v_ego = max(sm['carState'].vEgo, 0)
+    lat_active = sm['carControl'].latActive
+    actual_curvature = sm['controlsState'].curvature
 
     alert_msg = messaging.new_message('alertDebug')
     alert_msg.valid = True
 
     plan_send = messaging.new_message('lateralManeuverPlan')
-    plan_send.valid = sm.all_checks()
+    curvature = 0.0
 
-    lateralManeuverPlan = plan_send.lateralManeuverPlan
-    curvature = 0
-    v_ego = max(sm['carState'].vEgo, 0)
+    if hold_frames > 0:
+      # holding phase: command the locked curvature
+      hold_frames -= 1
+      curvature = locked_curvature
+      plan_send.valid = sm.all_checks()
 
-    if maneuver is not None:
-      curvature = maneuver.get_curvature(v_ego, sm['carControl'].latActive)
+      radius = abs(1.0 / locked_curvature) if abs(locked_curvature) > 1e-6 else float('inf')
+      direction = 'right' if locked_curvature > 0 else 'left'
+      remaining = hold_frames * DT_MDL
+      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
+      alert_msg.alertDebug.alertText2 = f'{direction} curve ~{radius:.0f}m radius ({remaining:.1f}s left)'
 
-      if maneuver.active:
-        alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
-      else:
-        alert_msg.alertDebug.alertText1 = f'Setting up to {maneuver.initial_speed * CV.MS_TO_MPH:0.2f} mph'
-      alert_msg.alertDebug.alertText2 = f'{maneuver.description}'
+      if hold_frames == 0:
+        cooldown_frames = COOLDOWN_FRAMES
+        segment_count += 1
+
+    elif cooldown_frames > 0:
+      # cooldown: let the model take over, don't detect
+      cooldown_frames -= 1
+      plan_send.valid = False
+      curvature_history.clear()
+      alert_msg.alertDebug.alertText1 = f'Cooldown ({cooldown_frames * DT_MDL:.0f}s)'
+      alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
+
+    elif lat_active and v_ego > MIN_SPEED:
+      # detection phase: collect curvature and check for steady curve
+      curvature_history.append(actual_curvature)
+      plan_send.valid = False
+
+      if len(curvature_history) == DETECT_FRAMES:
+        curv_array = np.array(curvature_history)
+        curv_mean = np.mean(curv_array)
+        curv_std = np.std(curv_array)
+
+        if abs(curv_mean) > MIN_CURVATURE and curv_std < MAX_CURVATURE_STD:
+          # steady curve detected — lock and hold
+          locked_curvature = float(curv_mean)
+          hold_frames = HOLD_FRAMES
+          curvature_history.clear()
+
+      alert_msg.alertDebug.alertText1 = f'Detecting curves ({v_ego:.0f} m/s)'
+      alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
     else:
-      alert_msg.alertDebug.alertText1 = 'Maneuvers Finished'
+      plan_send.valid = False
+      curvature_history.clear()
+      if v_ego <= MIN_SPEED:
+        alert_msg.alertDebug.alertText1 = f'Too slow ({v_ego:.0f} m/s, need {MIN_SPEED:.0f})'
+      elif not lat_active:
+        alert_msg.alertDebug.alertText1 = 'Waiting for lateral control'
+      alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
 
     pm.send('alertDebug', alert_msg)
 
-    lateralManeuverPlan.desiredCurvature = curvature
+    plan_send.lateralManeuverPlan.desiredCurvature = curvature
     pm.send('lateralManeuverPlan', plan_send)
 
+    # publish longitudinalPlan to keep plannerd disabled
     long_plan_send = messaging.new_message('longitudinalPlan')
     long_plan_send.valid = sm.all_checks()
-
     longitudinalPlan = long_plan_send.longitudinalPlan
-    accel = 0
 
-    if maneuver is not None:
-      accel = min(max(maneuver.initial_speed - v_ego, -2.), 2.)
-
-    longitudinalPlan.aTarget = accel
-    longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping and accel < 1e-2
-
+    # maintain current speed
+    longitudinalPlan.aTarget = 0.0
+    longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = True
     longitudinalPlan.hasLead = True
-
-    longitudinalPlan.speeds = [0.2]  # triggers carControl.cruiseControl.resume in controlsd
-
+    longitudinalPlan.speeds = [max(v_ego, 0.2)]
     pm.send('longitudinalPlan', long_plan_send)
 
     assistance_send = messaging.new_message('driverAssistance')
     assistance_send.valid = True
     pm.send('driverAssistance', assistance_send)
 
-    if maneuver is not None and maneuver.finished:
-      maneuver = None
+
+if __name__ == "__main__":
+  main()
