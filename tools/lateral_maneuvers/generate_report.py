@@ -20,13 +20,10 @@ def format_car_params(CP):
   return pprint.pformat({k: v for k, v in CP.to_dict().items() if not k.endswith('DEPRECATED')}, indent=2)
 
 
-def report(platform, route, _description, CP, ID, maneuvers, output_fn=None):
+def report(platform, route, _description, CP, ID, maneuvers):
   output_path = Path(__file__).resolve().parent / "lateral_reports"
-  if output_fn is None:
-    output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
-  else:
-    output_fn = Path(output_fn)
-  output_fn.parent.mkdir(exist_ok=True)
+  output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
+  output_path.mkdir(exist_ok=True)
   maneuver_scores = defaultdict(list)
 
   builder = [
@@ -65,20 +62,14 @@ def report(platform, route, _description, CP, ID, maneuvers, output_fn=None):
 
       builder.append(f"<details {_open}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
 
-      # check if curvature target is constant or time-varying (for plot style)
-      desired_curvatures = [m.desiredCurvature for m in lateralPlan]
-      target_curvature = lateralPlan[0].desiredCurvature
-      is_time_varying = len({round(c, 6) for c in desired_curvatures}) > 1
-
       # tracking error: use controlsState.desiredCurvature + controlsState.curvature (same message, aligned)
       # this matches lateral_score.py's compute_score usage
       desired_arr = np.array([m.desiredCurvature for m in controlsState])
       actual_arr = np.array([m.curvature for m in controlsState])
       dt = np.median(np.diff(t_controlsState)) if len(t_controlsState) > 1 else 0.05
       score = compute_score(desired_arr, actual_arr, dt)
-      rmse = score["tracking_rmse"]
-      total = score["total_cost"]
-      builder.append(f'<h3 style="font-weight: normal">Tracking RMSE: <strong>{rmse:.6f} 1/m</strong>, total cost: <strong>{total:.4f}</strong></h3>')
+      rmse, total = score["tracking_rmse"], score["total_cost"]
+      builder.append(f'<h3 style="font-weight: normal">RMSE: <strong>{rmse:.6f} 1/m</strong>, cost: <strong>{total:.4f}</strong></h3>')
       if maneuver_valid:
         maneuver_scores[description].append(score)
 
@@ -87,10 +78,7 @@ def report(platform, route, _description, CP, ID, maneuvers, output_fn=None):
       ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
 
       ax[0].grid(linewidth=4)
-      if is_time_varying:
-        ax[0].plot(t_lateralPlan, desired_curvatures, color='C1', linewidth=6, label='desiredCurvature')
-      else:
-        ax[0].axhline(y=target_curvature, color='C1', linewidth=6, label='desiredCurvature')
+      ax[0].plot(t_lateralPlan, [m.desiredCurvature for m in lateralPlan], label='desiredCurvature', linewidth=6)
       ax[0].plot(t_controlsState, [m.curvature for m in controlsState], label='actualCurvature', linewidth=6)
       ax[0].set_ylabel('Curvature (1/m)')
       ax[0].legend(prop={'size': 30})
@@ -135,7 +123,7 @@ def report(platform, route, _description, CP, ID, maneuvers, output_fn=None):
   with open(output_fn, "w") as f:
     f.write(''.join(builder))
 
-  print(f"\nReport: {output_fn}\n")
+  print(f"\nOpening report: {output_fn}\n")
   webbrowser.open_new_tab(str(output_fn))
 
 
@@ -143,7 +131,6 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description='Generate lateral maneuver report from route')
   parser.add_argument('route', type=str, help='Route name (e.g. 00000000--5f742174be)')
   parser.add_argument('description', type=str, nargs='?')
-  parser.add_argument('--output', type=str, help='Output HTML file path')
 
   args = parser.parse_args()
 
@@ -176,4 +163,4 @@ if __name__ == '__main__':
     if active_prev:
       maneuvers[-1][1][-1].append(msg)
 
-  report(platform, args.route, args.description, CP, ID, maneuvers, output_fn=args.output)
+  report(platform, args.route, args.description, CP, ID, maneuvers)
