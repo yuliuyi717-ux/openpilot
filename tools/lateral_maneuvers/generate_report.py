@@ -68,7 +68,8 @@ def report(platform, route, _description, CP, ID, maneuvers):
       actual_arr = np.array([m.curvature for m in controlsState])
       dt = np.median(np.diff(t_controlsState)) if len(t_controlsState) > 1 else 0.05
       score = compute_score(desired_arr, actual_arr, dt)
-      rmse, total = score["tracking_rmse"], score["total_cost"]
+      rmse = score.get("tracking_rmse", float('nan'))
+      total = score["total_cost"]
       builder.append(f'<h3 style="font-weight: normal">RMSE: <strong>{rmse:.6f} 1/m</strong>, cost: <strong>{total:.4f}</strong></h3>')
       if maneuver_valid:
         maneuver_scores[description].append(score)
@@ -112,7 +113,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
     scores = maneuver_scores[description]
     row = [description, len(runs)]
     if scores:
-      row.append(round(np.mean([s['tracking_rmse'] for s in scores]), 6))
+      row.append(round(np.mean([s.get('tracking_rmse', float('nan')) for s in scores]), 6))
       row.append(round(np.mean([s['total_cost'] for s in scores]), 4))
     table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
