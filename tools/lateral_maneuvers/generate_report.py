@@ -3,14 +3,15 @@ import argparse
 import base64
 import io
 import os
-import math
 import pprint
 import webbrowser
 from collections import defaultdict
 from pathlib import Path
+import numpy as np
 import matplotlib.pyplot as plt
 from openpilot.common.utils import tabulate
 
+from openpilot.tools.lateral_maneuvers.lateral_score import compute_score
 from openpilot.tools.lib.logreader import LogReader
 from openpilot.system.hardware.hw import Paths
 
@@ -23,7 +24,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
   output_path = Path(__file__).resolve().parent / "lateral_reports"
   output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
   output_path.mkdir(exist_ok=True)
-  target_cross_times = defaultdict(list)
+  maneuver_scores = defaultdict(list)
 
   builder = [
     "<style>summary { cursor: pointer; }\n td, th { padding: 8px; } </style>\n",
@@ -65,41 +66,36 @@ def report(platform, route, _description, CP, ID, maneuvers):
 
       builder.append(f"<details {_open}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
 
-      # get first curvature target and first intersection
+      # check if curvature target is constant or time-varying
+      desired_curvatures = [m.desiredCurvature for m in lateralPlan]
       target_curvature = lateralPlan[0].desiredCurvature
-      target_cross_time = None
-      builder.append(f'<h3 style="font-weight: normal">Initial target curvature: {round(target_curvature, 2)} 1/m')
+      is_time_varying = len({round(c, 6) for c in desired_curvatures}) > 1
 
-      # Localizer is noisy, require two consecutive 20Hz frames above threshold
-      prev_crossed = False
-      for t, cs in zip(t_controlsState, controlsState, strict=True):
-        crossed = (0 < target_curvature < cs.curvature) or (0 > target_curvature > cs.curvature)
-        if crossed and prev_crossed:
-          builder.append(f', <strong>crossed in {t:.3f}s</strong>')
-          target_cross_time = t
-          if maneuver_valid:
-            target_cross_times[description].append(t)
-          break
-        prev_crossed = crossed
-      else:
-        builder.append(', <strong>not crossed</strong>')
-      builder.append('</h3>')
-
-      pitches = [math.degrees(m.orientationNED[1]) for m in carControl]
-      builder.append(f'<h3 style="font-weight: normal">Average pitch: <strong>{sum(pitches) / len(pitches):0.2f} degrees</strong></h3>')
+      # tracking error using controls challenge cost function from lateral_score.py
+      actual_arr = np.array([m.curvature for m in controlsState])
+      desired_arr = np.array([m.desiredCurvature for m in lateralPlan[:len(actual_arr)]])
+      if len(desired_arr) < len(actual_arr):
+        actual_arr = actual_arr[:len(desired_arr)]
+      dt = np.median(np.diff(t_controlsState)) if len(t_controlsState) > 1 else 0.05
+      score = compute_score(desired_arr, actual_arr, dt)
+      rmse = score["tracking_rmse"]
+      total = score["total_cost"]
+      builder.append(f'<h3 style="font-weight: normal">Tracking RMSE: <strong>{rmse:.6f} 1/m</strong>, total cost: <strong>{total:.4f}</strong></h3>')
+      if maneuver_valid:
+        maneuver_scores[description].append(score)
 
       plt.rcParams['font.size'] = 40
       fig = plt.figure(figsize=(30, 26))
       ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
 
       ax[0].grid(linewidth=4)
-      ax[0].axhline(y=target_curvature, color='C1', linewidth=6, label='desiredCurvature')
+      if is_time_varying:
+        ax[0].plot(t_lateralPlan, desired_curvatures, color='C1', linewidth=6, label='desiredCurvature')
+      else:
+        ax[0].axhline(y=target_curvature, color='C1', linewidth=6, label='desiredCurvature')
       ax[0].plot(t_controlsState, [m.curvature for m in controlsState], label='actualCurvature', linewidth=6)
       ax[0].set_ylabel('Curvature (1/m)')
       ax[0].legend(prop={'size': 30})
-
-      if target_cross_time is not None:
-        ax[0].plot(target_cross_time, target_curvature, marker='o', markersize=50, markeredgewidth=7, markeredgecolor='black', markerfacecolor='None')
 
       ax[1].grid(linewidth=4)
       ax[1].plot(t_carState, [m.vEgo for m in carState], 'g', label='vEgo', linewidth=6)
@@ -124,14 +120,15 @@ def report(platform, route, _description, CP, ID, maneuvers):
       builder.append("</details>\n")
 
   summary = ["<h2>Summary</h2>\n"]
-  cols = ['maneuver', 'crossed', 'runs', 'mean', 'min', 'max']
+  cols = ['maneuver', 'runs', 'mean RMSE', 'mean total cost']
   table = []
   for description, runs in maneuvers:
-    times = target_cross_times[description]
-    l = [description, len(times), len(runs)]
-    if len(times):
-      l.extend([round(sum(times) / len(times), 2), round(min(times), 2), round(max(times), 2)])
-    table.append(l)
+    scores = maneuver_scores[description]
+    row = [description, len(runs)]
+    if scores:
+      row.append(round(np.mean([s['tracking_rmse'] for s in scores]), 6))
+      row.append(round(np.mean([s['total_cost'] for s in scores]), 4))
+    table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
 
   sum_idx = builder.index('{ summary }')

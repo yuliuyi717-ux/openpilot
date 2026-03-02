@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
-Lateral maneuver daemon — detect-lock-hold on natural curves.
+Lateral maneuver daemon — two modes for profiling lateral performance.
 
-Monitors actual vehicle curvature during normal driving. When a steady
-curve is detected (constant curvature for DETECT_SECONDS), locks that
-curvature and holds it for HOLD_SECONDS. This gives a clean constant
-reference signal to measure lateral tracking quality against.
+Mode 1 (Highway): Detect-lock-hold on natural curves. Safe around traffic.
+  Monitors actual vehicle curvature. When a steady curve is detected
+  (constant curvature for DETECT_SECONDS), locks and holds it for HOLD_SECONDS.
 
-The more curvy roads the driver covers, the more data points across
-different radii and speeds the report collects.
+Mode 2 (Scripted): Iterate through scripted maneuvers. EMPTY SPACE ONLY.
+  Executes parking-lot and empty-road maneuvers (circles, S-curves, steps,
+  sinusoids, ramps) to systematically profile lateral response.
+  Selected via LateralManeuverScripted param.
 """
 import collections
+import math
+from dataclasses import dataclass
+from collections.abc import Callable
+
 import numpy as np
 
 from cereal import messaging, car
@@ -19,7 +24,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
-# curve detection
+# curve detection (highway mode)
 MIN_CURVATURE = 0.001       # 1/m (~1000m radius), catches gentle highway curves
 MAX_CURVATURE_STD = 0.001   # 1/m, max std to consider "steady"
 DETECT_SECONDS = 2.0        # seconds of steady curvature to trigger
@@ -35,15 +40,82 @@ DETECT_FRAMES = int(DETECT_SECONDS / DT_MDL)
 HOLD_FRAMES = int(HOLD_SECONDS / DT_MDL)
 COOLDOWN_FRAMES = int(COOLDOWN_SECONDS / DT_MDL)
 
+# lateral accel limit for scripted maneuvers (ISO 11270)
+MAX_LATERAL_ACCEL = 3.0  # m/s^2
 
-def main():
-  params = Params()
-  cloudlog.info("lateral_maneuversd is waiting for CarParams")
-  CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
 
-  sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2'], poll='modelV2')
-  pm = messaging.PubMaster(['lateralManeuverPlan', 'longitudinalPlan', 'driverAssistance', 'alertDebug'])
+@dataclass
+class Maneuver:
+  description: str
+  min_speed: float     # m/s
+  max_speed: float     # m/s
+  duration: float      # seconds
+  curvature_fn: Callable[[float, float], float]  # (time, max_curvature) -> curvature
 
+
+def max_curvature_for_speed(v_ego: float) -> float:
+  """Max curvature at current speed: κ = a_lat_max / v²"""
+  if v_ego < 1.0:
+    return 0.08  # cap for near-zero speeds
+  return MAX_LATERAL_ACCEL / (v_ego ** 2)
+
+
+# Parking lot maneuvers (5-8 m/s, requires minSteerSpeed=0)
+PARKING_LOT_MANEUVERS = [
+  Maneuver(
+    description="Circle (large) — 33m radius",
+    min_speed=5.0, max_speed=8.0, duration=5.0,
+    curvature_fn=lambda t, _kmax: 0.03,
+  ),
+  Maneuver(
+    description="Circle (tight) — 12.5m radius",
+    min_speed=3.0, max_speed=5.0, duration=5.0,
+    curvature_fn=lambda t, _kmax: 0.08,
+  ),
+  Maneuver(
+    description="S-curve reversal",
+    min_speed=5.0, max_speed=8.0, duration=4.0,
+    curvature_fn=lambda t, _kmax: 0.03 if t < 2.0 else -0.03,
+  ),
+  Maneuver(
+    description="Sinusoidal 0.2Hz (low-speed)",
+    min_speed=5.0, max_speed=8.0, duration=10.0,
+    curvature_fn=lambda t, _kmax: 0.02 * math.sin(2 * math.pi * 0.2 * t),
+  ),
+]
+
+# Empty road maneuvers (15-30 m/s, curvature scaled to speed)
+EMPTY_ROAD_MANEUVERS = [
+  Maneuver(
+    description="Step from straight",
+    min_speed=20.0, max_speed=30.0, duration=3.0,
+    curvature_fn=lambda t, kmax: 0.5 * kmax,
+  ),
+  Maneuver(
+    description="Pulse (step + release)",
+    min_speed=15.0, max_speed=25.0, duration=3.0,
+    curvature_fn=lambda t, kmax: 0.5 * kmax if t < 1.5 else 0.0,
+  ),
+  Maneuver(
+    description="Sinusoidal 0.3Hz",
+    min_speed=20.0, max_speed=30.0, duration=10.0,
+    curvature_fn=lambda t, kmax: 0.5 * kmax * math.sin(2 * math.pi * 0.3 * t),
+  ),
+  Maneuver(
+    description="Sinusoidal 0.5Hz",
+    min_speed=20.0, max_speed=30.0, duration=10.0,
+    curvature_fn=lambda t, kmax: 0.5 * kmax * math.sin(2 * math.pi * 0.5 * t),
+  ),
+  Maneuver(
+    description="Ramp (linear increase)",
+    min_speed=15.0, max_speed=25.0, duration=5.0,
+    curvature_fn=lambda t, kmax: (0.8 * kmax * t / 3.0) if t < 3.0 else 0.8 * kmax,
+  ),
+]
+
+
+def run_highway_mode(sm, pm, CP):
+  """Detect-lock-hold on natural curves. Safe around traffic."""
   curvature_history = collections.deque(maxlen=DETECT_FRAMES)
   locked_curvature = 0.0
   hold_frames = 0
@@ -64,7 +136,6 @@ def main():
     curvature = 0.0
 
     if hold_frames > 0:
-      # holding phase: command the locked curvature
       hold_frames -= 1
       curvature = locked_curvature
       plan_send.valid = True
@@ -80,7 +151,6 @@ def main():
         segment_count += 1
 
     elif cooldown_frames > 0:
-      # cooldown: let the model take over, don't detect
       cooldown_frames -= 1
       plan_send.valid = False
       curvature_history.clear()
@@ -88,7 +158,6 @@ def main():
       alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
 
     elif lat_active and v_ego > MIN_SPEED:
-      # detection phase: collect curvature and check for steady curve
       curvature_history.append(actual_curvature)
       plan_send.valid = False
 
@@ -98,7 +167,6 @@ def main():
         curv_std = np.std(curv_array)
 
         if abs(curv_mean) > MIN_CURVATURE and curv_std < MAX_CURVATURE_STD:
-          # steady curve detected — lock and hold
           locked_curvature = float(curv_mean)
           hold_frames = HOLD_FRAMES
           curvature_history.clear()
@@ -119,24 +187,121 @@ def main():
     plan_send.lateralManeuverPlan.desiredCurvature = curvature
     pm.send('lateralManeuverPlan', plan_send)
 
-    # publish longitudinalPlan to keep plannerd disabled
-    long_plan_send = messaging.new_message('longitudinalPlan')
-    long_plan_send.valid = sm.all_checks()
-    longitudinalPlan = long_plan_send.longitudinalPlan
+    publish_common(sm, pm, CP, v_ego)
 
-    # maintain cruise set speed
-    v_cruise = sm['carState'].vCruise * CV.KPH_TO_MS
-    longitudinalPlan.aTarget = 0.0
-    longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping
-    longitudinalPlan.allowBrake = True
-    longitudinalPlan.allowThrottle = True
-    longitudinalPlan.hasLead = True
-    longitudinalPlan.speeds = [max(v_cruise, 0.2)]
-    pm.send('longitudinalPlan', long_plan_send)
 
-    assistance_send = messaging.new_message('driverAssistance')
-    assistance_send.valid = True
-    pm.send('driverAssistance', assistance_send)
+def run_scripted_mode(sm, pm, CP):
+  """Iterate scripted maneuvers. EMPTY SPACE ONLY."""
+  # Build maneuver list, skipping parking lot maneuvers if minSteerSpeed > 0
+  maneuvers = []
+  if CP.minSteerSpeed <= 0:
+    maneuvers.extend(PARKING_LOT_MANEUVERS)
+  maneuvers.extend(EMPTY_ROAD_MANEUVERS)
+
+  maneuver_idx = 0
+  execute_frame = 0
+  execute_frames = 0
+  cooldown_frames = 0
+  segment_count = 0
+
+  while True:
+    sm.update()
+
+    v_ego = max(sm['carState'].vEgo, 0)
+    lat_active = sm['carControl'].latActive
+
+    alert_msg = messaging.new_message('alertDebug')
+    alert_msg.valid = True
+
+    plan_send = messaging.new_message('lateralManeuverPlan')
+    curvature = 0.0
+
+    if maneuver_idx >= len(maneuvers):
+      # all maneuvers complete
+      plan_send.valid = False
+      alert_msg.alertDebug.alertText1 = 'All maneuvers complete'
+      alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
+
+    elif execute_frame > 0:
+      # executing a maneuver
+      m = maneuvers[maneuver_idx]
+      t = (execute_frames - execute_frame) * DT_MDL
+      kmax = max_curvature_for_speed(v_ego)
+      curvature = m.curvature_fn(t, kmax)
+      execute_frame -= 1
+      plan_send.valid = True
+
+      remaining = execute_frame * DT_MDL
+      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
+      alert_msg.alertDebug.alertText2 = f'{m.description} ({remaining:.1f}s left) EMPTY SPACE REQUIRED'
+
+      if execute_frame == 0:
+        cooldown_frames = COOLDOWN_FRAMES
+        segment_count += 1
+        maneuver_idx += 1
+
+    elif cooldown_frames > 0:
+      cooldown_frames -= 1
+      plan_send.valid = False
+      alert_msg.alertDebug.alertText1 = f'Cooldown ({cooldown_frames * DT_MDL:.0f}s)'
+      alert_msg.alertDebug.alertText2 = f'{segment_count}/{len(maneuvers)} EMPTY SPACE REQUIRED'
+
+    elif lat_active:
+      # waiting for speed window
+      m = maneuvers[maneuver_idx]
+      plan_send.valid = False
+
+      if m.min_speed <= v_ego <= m.max_speed:
+        execute_frames = int(m.duration / DT_MDL)
+        execute_frame = execute_frames
+      else:
+        alert_msg.alertDebug.alertText1 = f'Need {m.min_speed:.0f}-{m.max_speed:.0f} m/s ({v_ego:.0f} m/s)'
+        alert_msg.alertDebug.alertText2 = f'Next: {m.description} EMPTY SPACE REQUIRED'
+    else:
+      plan_send.valid = False
+      alert_msg.alertDebug.alertText1 = 'Waiting for lateral control'
+      alert_msg.alertDebug.alertText2 = 'EMPTY SPACE REQUIRED'
+
+    pm.send('alertDebug', alert_msg)
+
+    plan_send.lateralManeuverPlan.desiredCurvature = curvature
+    pm.send('lateralManeuverPlan', plan_send)
+
+    publish_common(sm, pm, CP, v_ego)
+
+
+def publish_common(sm, pm, CP, v_ego):
+  """Publish longitudinalPlan and driverAssistance (shared by both modes)."""
+  long_plan_send = messaging.new_message('longitudinalPlan')
+  long_plan_send.valid = sm.all_checks()
+  longitudinalPlan = long_plan_send.longitudinalPlan
+
+  v_cruise = sm['carState'].vCruise * CV.KPH_TO_MS
+  longitudinalPlan.aTarget = 0.0
+  longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping
+  longitudinalPlan.allowBrake = True
+  longitudinalPlan.allowThrottle = True
+  longitudinalPlan.hasLead = True
+  longitudinalPlan.speeds = [max(v_cruise, 0.2)]
+  pm.send('longitudinalPlan', long_plan_send)
+
+  assistance_send = messaging.new_message('driverAssistance')
+  assistance_send.valid = True
+  pm.send('driverAssistance', assistance_send)
+
+
+def main():
+  params = Params()
+  cloudlog.info("lateral_maneuversd is waiting for CarParams")
+  CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
+
+  sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2'], poll='modelV2')
+  pm = messaging.PubMaster(['lateralManeuverPlan', 'longitudinalPlan', 'driverAssistance', 'alertDebug'])
+
+  if params.get_bool("LateralManeuverScripted"):
+    run_scripted_mode(sm, pm, CP)
+  else:
+    run_highway_mode(sm, pm, CP)
 
 
 if __name__ == "__main__":
