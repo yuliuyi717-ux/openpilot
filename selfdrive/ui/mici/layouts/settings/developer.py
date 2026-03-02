@@ -146,6 +146,8 @@ class DeveloperLayoutMici(NavScroller):
     self._long_maneuver_toggle.set_checked(False)
     ui_state.params.put_bool("LateralManeuverMode", False)
     self._lat_maneuver_toggle.set_checked(False)
+    ui_state.params.put_bool("LateralManeuverScripted", False)
+    self._lat_maneuver_scripted_toggle.set_checked(False)
 
   def _on_long_maneuver_mode(self, state: bool):
     ui_state.params.put_bool("LongitudinalManeuverMode", state)
@@ -153,6 +155,8 @@ class DeveloperLayoutMici(NavScroller):
     self._joystick_toggle.set_checked(False)
     ui_state.params.put_bool("LateralManeuverMode", False)
     self._lat_maneuver_toggle.set_checked(False)
+    ui_state.params.put_bool("LateralManeuverScripted", False)
+    self._lat_maneuver_scripted_toggle.set_checked(False)
     restart_needed_callback(state)
 
   def _on_lat_maneuver_mode(self, state: bool):

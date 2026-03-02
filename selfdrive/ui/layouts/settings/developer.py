@@ -178,6 +178,8 @@ class DeveloperLayout(Widget):
     self._long_maneuver_toggle.action_item.set_state(False)
     self._params.put_bool("LateralManeuverMode", False)
     self._lat_maneuver_toggle.action_item.set_state(False)
+    self._params.put_bool("LateralManeuverScripted", False)
+    self._lat_maneuver_scripted_toggle.action_item.set_state(False)
 
   def _on_long_maneuver_mode(self, state: bool):
     self._params.put_bool("LongitudinalManeuverMode", state)
@@ -185,6 +187,8 @@ class DeveloperLayout(Widget):
     self._joystick_toggle.action_item.set_state(False)
     self._params.put_bool("LateralManeuverMode", False)
     self._lat_maneuver_toggle.action_item.set_state(False)
+    self._params.put_bool("LateralManeuverScripted", False)
+    self._lat_maneuver_scripted_toggle.action_item.set_state(False)
 
   def _on_lat_maneuver_mode(self, state: bool):
     self._params.put_bool("LateralManeuverMode", state)
