@@ -20,10 +20,13 @@ def format_car_params(CP):
   return pprint.pformat({k: v for k, v in CP.to_dict().items() if not k.endswith('DEPRECATED')}, indent=2)
 
 
-def report(platform, route, _description, CP, ID, maneuvers):
+def report(platform, route, _description, CP, ID, maneuvers, output_fn=None):
   output_path = Path(__file__).resolve().parent / "lateral_reports"
-  output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
-  output_path.mkdir(exist_ok=True)
+  if output_fn is None:
+    output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
+  else:
+    output_fn = Path(output_fn)
+  output_fn.parent.mkdir(exist_ok=True)
   maneuver_scores = defaultdict(list)
 
   builder = [
@@ -43,17 +46,13 @@ def report(platform, route, _description, CP, ID, maneuvers):
     builder.append(f"<h2>{description}</h2>\n")
     for run, msgs in enumerate(runs):
       t_carControl, carControl = zip(*[(m.logMonoTime, m.carControl) for m in msgs if m.which() == 'carControl'], strict=True)
-      t_carOutput, carOutput = zip(*[(m.logMonoTime, m.carOutput) for m in msgs if m.which() == 'carOutput'], strict=True)
       t_carState, carState = zip(*[(m.logMonoTime, m.carState) for m in msgs if m.which() == 'carState'], strict=True)
-      t_livePose, livePose = zip(*[(m.logMonoTime, m.livePose) for m in msgs if m.which() == 'livePose'], strict=True)
       t_controlsState, controlsState = zip(*[(m.logMonoTime, m.controlsState) for m in msgs if m.which() == 'controlsState'], strict=True)
       t_lateralPlan, lateralPlan = zip(*[(m.logMonoTime, m.lateralManeuverPlan) for m in msgs if m.which() == 'lateralManeuverPlan'], strict=True)
 
       # make time relative seconds
       t_carControl = [(t - t_carControl[0]) / 1e9 for t in t_carControl]
-      t_carOutput = [(t - t_carOutput[0]) / 1e9 for t in t_carOutput]
       t_carState = [(t - t_carState[0]) / 1e9 for t in t_carState]
-      t_livePose = [(t - t_livePose[0]) / 1e9 for t in t_livePose]
       t_controlsState = [(t - t_controlsState[0]) / 1e9 for t in t_controlsState]
       t_lateralPlan = [(t - t_lateralPlan[0]) / 1e9 for t in t_lateralPlan]
 
@@ -66,16 +65,15 @@ def report(platform, route, _description, CP, ID, maneuvers):
 
       builder.append(f"<details {_open}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
 
-      # check if curvature target is constant or time-varying
+      # check if curvature target is constant or time-varying (for plot style)
       desired_curvatures = [m.desiredCurvature for m in lateralPlan]
       target_curvature = lateralPlan[0].desiredCurvature
       is_time_varying = len({round(c, 6) for c in desired_curvatures}) > 1
 
-      # tracking error using controls challenge cost function from lateral_score.py
+      # tracking error: use controlsState.desiredCurvature + controlsState.curvature (same message, aligned)
+      # this matches lateral_score.py's compute_score usage
+      desired_arr = np.array([m.desiredCurvature for m in controlsState])
       actual_arr = np.array([m.curvature for m in controlsState])
-      desired_arr = np.array([m.desiredCurvature for m in lateralPlan[:len(actual_arr)]])
-      if len(desired_arr) < len(actual_arr):
-        actual_arr = actual_arr[:len(desired_arr)]
       dt = np.median(np.diff(t_controlsState)) if len(t_controlsState) > 1 else 0.05
       score = compute_score(desired_arr, actual_arr, dt)
       rmse = score["tracking_rmse"]
@@ -137,7 +135,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
   with open(output_fn, "w") as f:
     f.write(''.join(builder))
 
-  print(f"\nOpening report: {output_fn}\n")
+  print(f"\nReport: {output_fn}\n")
   webbrowser.open_new_tab(str(output_fn))
 
 
@@ -145,6 +143,7 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description='Generate lateral maneuver report from route')
   parser.add_argument('route', type=str, help='Route name (e.g. 00000000--5f742174be)')
   parser.add_argument('description', type=str, nargs='?')
+  parser.add_argument('--output', type=str, help='Output HTML file path')
 
   args = parser.parse_args()
 
@@ -177,4 +176,4 @@ if __name__ == '__main__':
     if active_prev:
       maneuvers[-1][1][-1].append(msg)
 
-  report(platform, args.route, args.description, CP, ID, maneuvers)
+  report(platform, args.route, args.description, CP, ID, maneuvers, output_fn=args.output)

@@ -199,8 +199,8 @@ def run_scripted_mode(sm, pm, CP):
   maneuvers.extend(EMPTY_ROAD_MANEUVERS)
 
   maneuver_idx = 0
-  execute_frame = 0
-  execute_frames = 0
+  frames_remaining = 0
+  frames_total = 0
   cooldown_frames = 0
   segment_count = 0
 
@@ -222,20 +222,20 @@ def run_scripted_mode(sm, pm, CP):
       alert_msg.alertDebug.alertText1 = 'All maneuvers complete'
       alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
 
-    elif execute_frame > 0:
+    elif frames_remaining > 0:
       # executing a maneuver
       m = maneuvers[maneuver_idx]
-      t = (execute_frames - execute_frame) * DT_MDL
+      t = (frames_total - frames_remaining) * DT_MDL
       kmax = max_curvature_for_speed(v_ego)
       curvature = m.curvature_fn(t, kmax)
-      execute_frame -= 1
+      frames_remaining -= 1
       plan_send.valid = True
 
-      remaining = execute_frame * DT_MDL
+      remaining = frames_remaining * DT_MDL
       alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
       alert_msg.alertDebug.alertText2 = f'{m.description} ({remaining:.1f}s left) EMPTY SPACE REQUIRED'
 
-      if execute_frame == 0:
+      if frames_remaining == 0:
         cooldown_frames = COOLDOWN_FRAMES
         segment_count += 1
         maneuver_idx += 1
@@ -252,8 +252,8 @@ def run_scripted_mode(sm, pm, CP):
       plan_send.valid = False
 
       if m.min_speed <= v_ego <= m.max_speed:
-        execute_frames = int(m.duration / DT_MDL)
-        execute_frame = execute_frames
+        frames_total = int(m.duration / DT_MDL)
+        frames_remaining = frames_total
       else:
         alert_msg.alertDebug.alertText1 = f'Need {m.min_speed:.0f}-{m.max_speed:.0f} m/s ({v_ego:.0f} m/s)'
         alert_msg.alertDebug.alertText2 = f'Next: {m.description} EMPTY SPACE REQUIRED'
