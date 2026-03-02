@@ -43,6 +43,18 @@ COOLDOWN_FRAMES = int(COOLDOWN_SECONDS / DT_MDL)
 # lateral accel limit for scripted maneuvers (ISO 11270)
 MAX_LATERAL_ACCEL = 3.0  # m/s^2
 
+# bins for grouping comparable highway curves (same bins as lateral_score.py)
+SPEED_BINS = [0, 5, 10, 15, 20, 25, 30, 35, 45]       # m/s
+CURVATURE_BINS = [0, 0.002, 0.005, 0.01, 0.02, 0.05]   # 1/m (absolute)
+
+
+def bin_label(value, bins):
+  """Find which bin a value falls into, return label string."""
+  for i in range(len(bins) - 1):
+    if bins[i] <= value < bins[i + 1]:
+      return f'{bins[i]}-{bins[i + 1]}'
+  return f'{bins[-1]}+'
+
 
 @dataclass
 class Maneuver:
@@ -140,11 +152,11 @@ def run_highway_mode(sm, pm, CP):
       curvature = locked_curvature
       plan_send.valid = True
 
-      radius = abs(1.0 / locked_curvature) if abs(locked_curvature) > 1e-6 else float('inf')
       direction = 'right' if locked_curvature > 0 else 'left'
-      remaining = hold_frames * DT_MDL
-      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
-      alert_msg.alertDebug.alertText2 = f'{direction} curve ~{radius:.0f}m radius ({remaining:.1f}s left)'
+      curv_bin = bin_label(abs(locked_curvature), CURVATURE_BINS)
+      speed_bin = bin_label(v_ego, SPEED_BINS)
+      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m ({hold_frames * DT_MDL:.1f}s left)'
+      alert_msg.alertDebug.alertText2 = f'{direction} {curv_bin} 1/m at {speed_bin} m/s'
 
       if hold_frames == 0:
         cooldown_frames = COOLDOWN_FRAMES
@@ -231,9 +243,8 @@ def run_scripted_mode(sm, pm, CP):
       frames_remaining -= 1
       plan_send.valid = True
 
-      remaining = frames_remaining * DT_MDL
-      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m'
-      alert_msg.alertDebug.alertText2 = f'{m.description} ({remaining:.1f}s left) EMPTY SPACE REQUIRED'
+      alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m ({frames_remaining * DT_MDL:.1f}s left)'
+      alert_msg.alertDebug.alertText2 = f'{m.description} EMPTY SPACE REQUIRED'
 
       if frames_remaining == 0:
         cooldown_frames = COOLDOWN_FRAMES
