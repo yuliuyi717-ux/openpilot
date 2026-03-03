@@ -78,28 +78,29 @@ def max_curvature_for_speed(v_ego: float) -> float:
   return MAX_LATERAL_ACCEL / (v_ego ** 2)
 
 
-# Parking lot maneuvers (5-8 m/s, requires minSteerSpeed=0)
+# Parking lot maneuvers (3-5 m/s / 7-11 mph, requires minSteerSpeed=0)
+# Designed for small parking lots: ~200m total distance at 4 m/s.
+# Fixed curvatures, safe up to 5 m/s (a_lat ≤ 2.0 m/s²).
+# At these speeds, controlsd jerk limit is NOT the bottleneck (ramps 0→0.08 in 0.14-0.40s),
+# so cross-times measure the car's actual mechanical steering response.
 PARKING_LOT_MANEUVERS = [
-  Maneuver(
-    description="Circle (large) — 33m radius",
-    min_speed=5.0, max_speed=8.0, duration=5.0,
-    curvature_fn=lambda t, _kmax: 0.03,
-  ),
-  Maneuver(
-    description="Circle (tight) — 12.5m radius",
-    min_speed=3.0, max_speed=5.0, duration=5.0,
-    curvature_fn=lambda t, _kmax: 0.08,
-  ),
-  Maneuver(
-    description="S-curve reversal",
-    min_speed=5.0, max_speed=8.0, duration=4.0,
-    curvature_fn=lambda t, _kmax: 0.03 if t < 2.0 else -0.03,
-  ),
-  Maneuver(
-    description="Sinusoidal 0.2Hz (low-speed)",
-    min_speed=5.0, max_speed=8.0, duration=10.0,
-    curvature_fn=lambda t, _kmax: 0.02 * math.sin(2 * math.pi * 0.2 * t),
-  ),
+  # Step up: 0.3s baseline, then step to κ=0.08 (R=12.5m) for 1.2s
+  Maneuver("Step up", 3.0, 5.0, 1.5, lambda t, _kmax: 0.0 if t < 0.3 else 0.08),
+  Maneuver("Step up", 3.0, 5.0, 1.5, lambda t, _kmax: 0.0 if t < 0.3 else 0.08),
+  Maneuver("Step up", 3.0, 5.0, 1.5, lambda t, _kmax: 0.0 if t < 0.3 else 0.08),
+  # Step down: hold κ=0.08 for 1.0s (converge), then step to 0 for 1.0s
+  Maneuver("Step down", 3.0, 5.0, 2.0, lambda t, _kmax: 0.08 if t < 1.0 else 0.0),
+  Maneuver("Step down", 3.0, 5.0, 2.0, lambda t, _kmax: 0.08 if t < 1.0 else 0.0),
+  Maneuver("Step down", 3.0, 5.0, 2.0, lambda t, _kmax: 0.08 if t < 1.0 else 0.0),
+  # S-curve reversal: +0.06 for 1.0s, then -0.06 for 1.0s (R=16.7m)
+  Maneuver("S-curve reversal", 3.0, 5.0, 2.0, lambda t, _kmax: 0.06 if t < 1.0 else -0.06),
+  Maneuver("S-curve reversal", 3.0, 5.0, 2.0, lambda t, _kmax: 0.06 if t < 1.0 else -0.06),
+  Maneuver("S-curve reversal", 3.0, 5.0, 2.0, lambda t, _kmax: 0.06 if t < 1.0 else -0.06),
+  # Sinusoidal 0.5Hz: 1 full cycle at ±0.04 (R=25m)
+  Maneuver("Sinusoidal 0.5Hz", 3.0, 5.0, 2.0,
+           lambda t, _kmax: 0.04 * math.sin(2 * math.pi * 0.5 * t)),
+  Maneuver("Sinusoidal 0.5Hz", 3.0, 5.0, 2.0,
+           lambda t, _kmax: 0.04 * math.sin(2 * math.pi * 0.5 * t)),
 ]
 
 # Empty road maneuvers (15-30 m/s, curvature scaled to speed)
