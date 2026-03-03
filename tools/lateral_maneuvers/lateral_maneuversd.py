@@ -172,6 +172,17 @@ _dkd50 = 0.00045
 _dkd60 = 0.0003
 _dkd70 = 0.0002
 
+# Torque ceiling staircase at 50 mph — POC for bottleneck identification.
+# At 50 mph (v²=502): controlsd wind-up rate = 5.0/502 = 0.00996 1/m/s
+#   1x: dk=0.0006, controlsd ramp 60ms,  a_lat=0.30 m/s², disp=0.11m (0.7s hold)
+#   3x: dk=0.0018, controlsd ramp 181ms, a_lat=0.90 m/s², disp=0.32m
+#   6x: dk=0.0036, controlsd ramp 361ms, a_lat=1.81 m/s², disp=0.63m
+# If actual rise time == controlsd ramp time → controlsd is bottleneck.
+# If actual rise time > controlsd ramp time → EPS is bottleneck.
+_stair_1x = _dk50        # 0.0006
+_stair_3x = 0.0018       # 3× road-safe
+_stair_6x = 0.0036       # 6× road-safe, a_lat=1.81 m/s² (under ISO 3.0)
+
 
 def _multi_step(t, _k, dk=_dk60):
   """3 on/off pulses: 0.3s lead-in, then 3× (0.7s on / 0.7s off), 0.6s settling."""
@@ -205,6 +216,45 @@ def _multi_step_70(t, _k, dk=_dk70):
   return _multi_step(t, _k, dk)
 
 
+# Frequency chirp: sine sweep 0.1-2.0 Hz over 30s at road-safe amplitude.
+# Gives complete Bode plot (gain + phase vs frequency) in one run.
+# Max lateral displacement ~0.8m at lowest frequency (0.1 Hz at 50 mph).
+#
+# Amplitude staircase: 5 steps at 1×/3×/5×/7×/10× dk, each held 2s.
+# Top level reaches ~3.0 m/s² lateral accel (ISO limit). EMPTY ROAD ONLY.
+# Finds where EPS torque/rate saturates vs where software jerk limits dominate.
+# Max lateral displacement ~4m at top level — needs empty straight road.
+def _chirp(t, _kmax, dk, f_start=0.1, f_end=2.0, duration=30.0):
+  """Linear frequency sweep from f_start to f_end Hz."""
+  phase = 2 * math.pi * (f_start * t + (f_end - f_start) * t * t / (2 * duration))
+  return dk * math.sin(phase)
+
+
+_STAIR_LEVELS = (1, 3, 5, 7, 10)
+_STAIR_STEP = 2.0  # seconds per level (0.3s baseline + 1.7s hold)
+
+
+def _staircase(t, _kmax, dk):
+  """Amplitude staircase: 5 increasing levels, each 0.3s baseline then 1.7s hold."""
+  idx = int(t / _STAIR_STEP)
+  if idx >= len(_STAIR_LEVELS):
+    return 0.0
+  t_in = t - idx * _STAIR_STEP
+  return 0.0 if t_in < 0.3 else dk * _STAIR_LEVELS[idx]
+
+
+def _chirp_40(t, _kmax): return _chirp(t, _kmax, _dk40)
+def _chirp_50(t, _kmax): return _chirp(t, _kmax, _dk50)
+def _chirp_60(t, _kmax): return _chirp(t, _kmax, _dk60)
+def _chirp_70(t, _kmax): return _chirp(t, _kmax, _dk70)
+
+
+def _staircase_40(t, _kmax): return _staircase(t, _kmax, _dk40)
+def _staircase_50(t, _kmax): return _staircase(t, _kmax, _dk50)
+def _staircase_60(t, _kmax): return _staircase(t, _kmax, _dk60)
+def _staircase_70(t, _kmax): return _staircase(t, _kmax, _dk70)
+
+
 # 40 mph: 16.0-20.0 m/s, 50 mph: 20.0-25.0 m/s, 60 mph: 25.0-29.0 m/s, 70 mph: 29.0-34.0 m/s
 ROAD_SAFE_MANEUVERS = [
   # --- 40 mph ---
@@ -233,6 +283,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Ramp 40mph", 16.0, 20.0, 2.3, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
   Maneuver("Step up 2x 40mph", 16.0, 20.0, 1.2, lambda t, _k, dk=_dk40_2x: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 2x 40mph", 16.0, 20.0, 1.2, lambda t, _k, dk=_dk40_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Chirp 0.1-2Hz 40mph", 16.0, 20.0, 30.0, _chirp_40, relative=True),
+  Maneuver("Staircase 40mph", 16.0, 20.0, 10.0, _staircase_40, relative=True),
   # --- 50 mph ---
   Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
@@ -259,6 +311,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Ramp 50mph", 20.0, 25.0, 2.3, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
   Maneuver("Step up 2x 50mph", 20.0, 25.0, 1.2, lambda t, _k, dk=_dk50_2x: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 2x 50mph", 20.0, 25.0, 1.2, lambda t, _k, dk=_dk50_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Chirp 0.1-2Hz 50mph", 20.0, 25.0, 30.0, _chirp_50, relative=True),
+  Maneuver("Staircase 50mph", 20.0, 25.0, 10.0, _staircase_50, relative=True),
   # --- 60 mph ---
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
@@ -285,6 +339,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Ramp 60mph", 25.0, 29.0, 2.3, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
   Maneuver("Step up 2x 60mph", 25.0, 29.0, 1.2, lambda t, _k, dk=_dk60_2x: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 2x 60mph", 25.0, 29.0, 1.2, lambda t, _k, dk=_dk60_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Chirp 0.1-2Hz 60mph", 25.0, 29.0, 30.0, _chirp_60, relative=True),
+  Maneuver("Staircase 60mph", 25.0, 29.0, 10.0, _staircase_60, relative=True),
   # --- 70 mph ---
   Maneuver("Step up 70mph", 29.0, 34.0, 1.5, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 70mph", 29.0, 34.0, 1.5, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk, relative=True),
@@ -311,6 +367,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Ramp 70mph", 29.0, 34.0, 2.3, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
   Maneuver("Step up 2x 70mph", 29.0, 34.0, 1.2, lambda t, _k, dk=_dk70_2x: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 2x 70mph", 29.0, 34.0, 1.2, lambda t, _k, dk=_dk70_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Chirp 0.1-2Hz 70mph", 29.0, 34.0, 30.0, _chirp_70, relative=True),
+  Maneuver("Staircase 70mph", 29.0, 34.0, 10.0, _staircase_70, relative=True),
 ]
 
 
