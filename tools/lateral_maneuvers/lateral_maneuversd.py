@@ -143,14 +143,18 @@ EMPTY_ROAD_MANEUVERS = [
 # Physics: lateral_displacement = 0.5 * kappa * v^2 * t_hold^2
 # Budget: max 0.3m displacement (lane is 3.7m wide, half-lane 1.85m)
 #
-# At 60 mph (26.8 m/s, v²=718): dk=0.0004, 1.2s hold → disp=0.21m, a_lat=0.29 m/s²
+# At 40 mph (17.9 m/s, v²=320): dk=0.0009, disp=0.21m, a_lat=0.29 m/s²
+# At 50 mph (22.4 m/s, v²=502): dk=0.0006, disp=0.22m, a_lat=0.30 m/s²
+# At 60 mph (26.8 m/s, v²=718): dk=0.0004, disp=0.21m, a_lat=0.29 m/s²
 #
 # Hold times kept short (~1-1.2s) because the steering response (200-500ms rise time)
 # IS the measurement. controlsd ramp is only ~55ms at these deltas — not the bottleneck.
-DELTA_CURVATURE_60 = 0.0004  # 1/m, a_lat=0.29 m/s² at 60 mph
-
-_dk60 = DELTA_CURVATURE_60
-_dk_sin = 0.0003  # 1/m, reduced for sinusoidal safety (disp≤0.30m at 0.5Hz/4.0s)
+_dk40 = 0.0009   # 1/m, a_lat=0.29 m/s² at 40 mph
+_dk50 = 0.0006   # 1/m, a_lat=0.30 m/s² at 50 mph
+_dk60 = 0.0004   # 1/m, a_lat=0.29 m/s² at 60 mph
+_dks40 = 0.0007  # sinusoidal (0.75× step dk for safety at 0.5Hz/4.0s)
+_dks50 = 0.00045
+_dks60 = 0.0003
 
 
 def _multi_step(t, _k, dk=_dk60):
@@ -170,33 +174,70 @@ def _multi_step(t, _k, dk=_dk60):
   return 0.0
 
 
+def _multi_step_40(t, _k, dk=_dk40):
+  return _multi_step(t, _k, dk)
+
+
+def _multi_step_50(t, _k, dk=_dk50):
+  return _multi_step(t, _k, dk)
+
+
+# 40 mph: 16.0-20.0 m/s, 50 mph: 20.0-25.0 m/s, 60 mph: 25.0-29.0 m/s
 ROAD_SAFE_MANEUVERS = [
-  # Wind-up step at 60 mph: 0.3s baseline, then step to +delta for 1.2s (disp≤0.21m)
+  # --- 40 mph ---
+  Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step down 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Step down 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Step down 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Reversal 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Reversal 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Reversal 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk40: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Sinusoidal 0.5Hz 40mph", 16.0, 20.0, 4.0,
+           lambda t, _k, dk=_dks40: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Sinusoidal 0.5Hz 40mph", 16.0, 20.0, 4.0,
+           lambda t, _k, dk=_dks40: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Sinusoidal 0.5Hz 40mph", 16.0, 20.0, 4.0,
+           lambda t, _k, dk=_dks40: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Multi-step 40mph", 16.0, 20.0, 2.4, _multi_step_40, relative=True),
+  Maneuver("Multi-step 40mph", 16.0, 20.0, 2.4, _multi_step_40, relative=True),
+  Maneuver("Multi-step 40mph", 16.0, 20.0, 2.4, _multi_step_40, relative=True),
+  # --- 50 mph ---
+  Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step down 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Step down 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Step down 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else 0.0, relative=True),
+  Maneuver("Reversal 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Reversal 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Reversal 50mph", 20.0, 25.0, 2.0, lambda t, _k, dk=_dk50: dk if t < 1.0 else -dk, relative=True),
+  Maneuver("Sinusoidal 0.5Hz 50mph", 20.0, 25.0, 4.0,
+           lambda t, _k, dk=_dks50: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Sinusoidal 0.5Hz 50mph", 20.0, 25.0, 4.0,
+           lambda t, _k, dk=_dks50: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Sinusoidal 0.5Hz 50mph", 20.0, 25.0, 4.0,
+           lambda t, _k, dk=_dks50: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+  Maneuver("Multi-step 50mph", 20.0, 25.0, 2.4, _multi_step_50, relative=True),
+  Maneuver("Multi-step 50mph", 20.0, 25.0, 2.4, _multi_step_50, relative=True),
+  Maneuver("Multi-step 50mph", 20.0, 25.0, 2.4, _multi_step_50, relative=True),
+  # --- 60 mph ---
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
-  Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
-  Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
-  # Wind-down step at 60 mph: hold delta 1.0s (converge), then step to 0 for 1.0s (disp≤0.21m)
   Maneuver("Step down 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else 0.0, relative=True),
   Maneuver("Step down 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else 0.0, relative=True),
   Maneuver("Step down 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else 0.0, relative=True),
-  Maneuver("Step down 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else 0.0, relative=True),
-  Maneuver("Step down 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else 0.0, relative=True),
-  # Reversal at 60 mph: +delta for 1.0s, then -delta for 1.0s (disp≤0.14m per direction)
   Maneuver("Reversal 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else -dk, relative=True),
   Maneuver("Reversal 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else -dk, relative=True),
   Maneuver("Reversal 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else -dk, relative=True),
-  Maneuver("Reversal 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else -dk, relative=True),
-  Maneuver("Reversal 60mph", 25.0, 29.0, 2.0, lambda t, _k, dk=_dk60: dk if t < 1.0 else -dk, relative=True),
-  # Sinusoidal 0.5Hz at 60 mph: 2 full cycles in 4.0s (disp≤0.30m, within safety budget)
   Maneuver("Sinusoidal 0.5Hz 60mph", 25.0, 29.0, 4.0,
-           lambda t, _k, dk=_dk_sin: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+           lambda t, _k, dk=_dks60: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
   Maneuver("Sinusoidal 0.5Hz 60mph", 25.0, 29.0, 4.0,
-           lambda t, _k, dk=_dk_sin: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
+           lambda t, _k, dk=_dks60: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
   Maneuver("Sinusoidal 0.5Hz 60mph", 25.0, 29.0, 4.0,
-           lambda t, _k, dk=_dk_sin: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
-  # Multi-step at 60 mph: 3 on/off pulses (disp≤0.23m)
+           lambda t, _k, dk=_dks60: dk * math.sin(2 * math.pi * 0.5 * t), relative=True),
   Maneuver("Multi-step 60mph", 25.0, 29.0, 2.4, _multi_step, relative=True),
   Maneuver("Multi-step 60mph", 25.0, 29.0, 2.4, _multi_step, relative=True),
   Maneuver("Multi-step 60mph", 25.0, 29.0, 2.4, _multi_step, relative=True),

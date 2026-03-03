@@ -1304,6 +1304,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
 }
 struct LateralManeuverPlan {
   desiredCurvature @0 :Float32;
+  desiredSpeed @1 :Float32;  # m/s, 0 = no speed override
 }
 
 struct UiPlan {
