@@ -91,7 +91,7 @@ def compute_cross_times(t_plan, desired_plan, t_cs, actual_cs):
 
   # Detect large step changes in desired curvature
   diffs = np.abs(np.diff(desired_arr))
-  step_indices = np.where(diffs > 0.0005)[0]  # 0.0005 1/m minimum step
+  step_indices = np.where(diffs > 0.0002)[0]  # 0.0002 1/m minimum step
 
   for idx in step_indices:
     step_time = t_plan_arr[idx + 1]
@@ -115,7 +115,7 @@ def compute_cross_times(t_plan, desired_plan, t_cs, actual_cs):
     else:
       crossings = np.where(search_window <= target)[0]
 
-    direction = "up" if abs(target) > abs(pre_value) else "down"
+    direction = "up" if target > pre_value else "down"
     if len(crossings) > 0:
       cross_times.append({'time': search_times[crossings[0]] - step_time, 'direction': direction})
     else:
@@ -272,7 +272,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
       builder.append("</details>\n")
 
   summary = ["<h2>Summary</h2>\n"]
-  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost', 'cross (up)', 'cross (down)']
+  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost', 'rise time', 'fall time']
   table = []
   for description, runs in maneuvers:
     scores = maneuver_scores[description]
@@ -282,13 +282,22 @@ def report(platform, route, _description, CP, ID, maneuvers):
       mean_cost = np.mean([s['total_cost'] for s in scores])
       row.append(colored(f'{mean_rmse_km:.2f}', rmse_rating(mean_rmse_km)))
       row.append(colored(f'{mean_cost:.4f}', cost_rating(mean_cost)))
-      # Cross times
+      # Cross times (rise/fall) with std for repeatability
       all_up = [t for s in scores for t in s.get('cross_up', [])]
       all_down = [t for s in scores for t in s.get('cross_down', [])]
-      row.append(f'{np.mean(all_up):.3f}s' if all_up else '-')
-      row.append(f'{np.mean(all_down):.3f}s' if all_down else '-')
+      if all_up:
+        row.append(f'{np.mean(all_up):.3f}s \u00b1 {np.std(all_up):.3f}' if len(all_up) > 1 else f'{all_up[0]:.3f}s')
+      else:
+        row.append('-')
+      if all_down:
+        row.append(f'{np.mean(all_down):.3f}s \u00b1 {np.std(all_down):.3f}' if len(all_down) > 1 else f'{all_down[0]:.3f}s')
+      else:
+        row.append('-')
     table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
+  summary.append("<p style='color: #666; font-size: 0.9em;'>Note: Cost scores reflect controls challenge "
+                 "(a_lat = &kappa; &times; v&sup2;) and may show &ldquo;poor&rdquo; for road-safe maneuvers "
+                 "due to low-curvature calibration. For road-safe profiling, rise/fall time is the primary metric.</p>\n")
 
   sum_idx = builder.index('{ summary }')
   builder[sum_idx:sum_idx + 1] = summary
