@@ -79,31 +79,31 @@ def max_curvature_for_speed(v_ego: float) -> float:
   return MAX_LATERAL_ACCEL / (v_ego ** 2)
 
 
-# Parking lot maneuvers — openpilot controls speed to 5 m/s (11 mph).
-# Designed for parking lots: longest maneuver 11.5m (S-curve), ~107m total.
-# At 5 m/s: κ=0.06 → a_lat=1.5 m/s², R=16.7m.
-# Jerk limit NOT the bottleneck (ramps 0→0.06 in 0.3s at 5 m/s),
-# so cross-times measure the car's actual mechanical steering response.
-_target = 5.0   # m/s (11 mph), commanded via desiredSpeed
+# Parking lot maneuvers — openpilot controls speed to 3 m/s (6.7 mph).
+# At 3 m/s: κ=0.06 → a_lat=0.54 m/s², R=16.7m.
+# Longest straight run (S-curve + cooldown): ~15.9m.
+# Total per loop (11 maneuvers + cooldowns): ~60m.
+# Minimum free space: ~20m × 20m.
+_target = 3.0   # m/s (6.7 mph), commanded via desiredSpeed
 _kstep = 0.06   # 1/m (R=16.7m), a_lat=1.5 m/s² at 5 m/s
 _krev = 0.04    # 1/m (R=25m), a_lat=1.0 m/s² at 5 m/s
 PARKING_LOT_MANEUVERS = [
   # Step up: 0.3s baseline, then step to κ for 1.2s (disp~1.1m)
-  Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
-  Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
-  Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
+  Maneuver("Step up", 2.0, 5.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
+  Maneuver("Step up", 2.0, 5.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
+  Maneuver("Step up", 2.0, 5.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
   # Step down: 0.3s lead-in, hold κ for 1.0s, then step to 0 for 0.7s
-  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
-  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
-  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  Maneuver("Step down", 2.0, 5.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  Maneuver("Step down", 2.0, 5.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  Maneuver("Step down", 2.0, 5.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
   # S-curve reversal: 0.3s lead-in, +κ for 1.0s, then -κ for 1.0s
-  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
-  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
-  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
+  Maneuver("S-curve reversal", 2.0, 5.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
+  Maneuver("S-curve reversal", 2.0, 5.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
+  Maneuver("S-curve reversal", 2.0, 5.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
   # Doublet 0.5Hz: half-cycle +κ then half-cycle -κ (centered)
-  Maneuver("Doublet 0.5Hz", 3.0, 7.0, 2.0,
+  Maneuver("Doublet 0.5Hz", 2.0, 5.0, 2.0,
            lambda t, _kmax, k=_krev: k * math.sin(math.pi * t) if t < 1.0 else -k * math.sin(math.pi * (t - 1.0)), target_speed=_target),
-  Maneuver("Doublet 0.5Hz", 3.0, 7.0, 2.0,
+  Maneuver("Doublet 0.5Hz", 2.0, 5.0, 2.0,
            lambda t, _kmax, k=_krev: k * math.sin(math.pi * t) if t < 1.0 else -k * math.sin(math.pi * (t - 1.0)), target_speed=_target),
 ]
 
@@ -417,12 +417,9 @@ def run_scripted_mode(sm, pm, maneuvers):
     curvature = 0.0
 
     if maneuver_idx >= len(maneuvers):
-      # all maneuvers complete
-      plan_send.valid = False
-      alert_msg.alertDebug.alertText1 = 'All maneuvers complete'
-      alert_msg.alertDebug.alertText2 = f'{segment_count} segments collected'
+      maneuver_idx = 0
 
-    elif frames_remaining > 0:
+    if frames_remaining > 0:
       # executing a maneuver
       m = maneuvers[maneuver_idx]
       t = (frames_total - frames_remaining) * DT_MDL
@@ -444,8 +441,10 @@ def run_scripted_mode(sm, pm, maneuvers):
     elif cooldown_frames > 0:
       cooldown_frames -= 1
       plan_send.valid = False
+      loop = segment_count // len(maneuvers) + 1
+      pos = segment_count % len(maneuvers) + 1
       alert_msg.alertDebug.alertText1 = f'Cooldown ({cooldown_frames * DT_MDL:.0f}s)'
-      alert_msg.alertDebug.alertText2 = f'{segment_count}/{len(maneuvers)}'
+      alert_msg.alertDebug.alertText2 = f'{pos}/{len(maneuvers)} (loop {loop})'
 
     elif lat_active:
       # waiting for speed window
@@ -483,10 +482,8 @@ def run_scripted_mode(sm, pm, maneuvers):
     # Speed override: use last maneuver's speed during cooldown, next maneuver's speed while waiting
     if cooldown_frames > 0:
       target_speed = last_target_speed
-    elif maneuver_idx < len(maneuvers):
-      target_speed = maneuvers[maneuver_idx].target_speed
     else:
-      target_speed = 0.0
+      target_speed = maneuvers[maneuver_idx].target_speed
 
     plan_send.lateralManeuverPlan.desiredCurvature = curvature
     plan_send.lateralManeuverPlan.desiredSpeed = target_speed
