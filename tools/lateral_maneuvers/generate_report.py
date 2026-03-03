@@ -156,11 +156,12 @@ def report(platform, route, _description, CP, ID, maneuvers):
       t_controlsState, controlsState = zip(*[(m.logMonoTime, m.controlsState) for m in msgs if m.which() == 'controlsState'], strict=True)
       t_lateralPlan, lateralPlan = zip(*[(m.logMonoTime, m.lateralManeuverPlan) for m in msgs if m.which() == 'lateralManeuverPlan'], strict=True)
 
-      # make time relative seconds
-      t_carControl = [(t - t_carControl[0]) / 1e9 for t in t_carControl]
-      t_carState = [(t - t_carState[0]) / 1e9 for t in t_carState]
-      t_controlsState = [(t - t_controlsState[0]) / 1e9 for t in t_controlsState]
-      t_lateralPlan = [(t - t_lateralPlan[0]) / 1e9 for t in t_lateralPlan]
+      # make time relative seconds (common t0 so cross-time computation is aligned)
+      t0 = min(t_carControl[0], t_carState[0], t_controlsState[0], t_lateralPlan[0])
+      t_carControl = [(t - t0) / 1e9 for t in t_carControl]
+      t_carState = [(t - t0) / 1e9 for t in t_carState]
+      t_controlsState = [(t - t0) / 1e9 for t in t_controlsState]
+      t_lateralPlan = [(t - t0) / 1e9 for t in t_lateralPlan]
 
       # maneuver validity: exclude runs where lat control dropped or driver overrode
       latActive = [m.latActive for m in carControl]
