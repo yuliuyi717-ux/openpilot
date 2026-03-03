@@ -91,6 +91,14 @@ class DeveloperLayout(Widget):
       enabled=ui_state.is_offroad,
     )
 
+    self._lat_poc_toggle = toggle_item(
+      lambda: tr("POC Pulse Profiling (Empty Road)"),
+      description="High-dk return-to-zero pulses at 40 mph. 10 repeats per direction for repeatability. EMPTY STRAIGHT ROAD ONLY.",
+      initial_state=self._params.get_bool("LateralManeuverPOC"),
+      callback=self._on_lat_poc,
+      enabled=ui_state.is_offroad,
+    )
+
     self._lat_jerk_reduced_toggle = toggle_item(
       lambda: tr("Reduced Lateral Jerk (1.5 m/s\u00b3)"),
       description="Reduce lateral jerk limit from 5.0 to 1.5 m/s\u00b3. For A/B testing with the lateral report.",
@@ -124,6 +132,7 @@ class DeveloperLayout(Widget):
       self._lat_maneuver_toggle,
       self._lat_maneuver_scripted_toggle,
       self._lat_road_safe_toggle,
+      self._lat_poc_toggle,
       self._lat_jerk_reduced_toggle,
       self._alpha_long_toggle,
       self._ui_debug_toggle,
@@ -146,7 +155,7 @@ class DeveloperLayout(Widget):
     # TODO: we can do an onroad cycle, but alpha long toggle requires a deinit function to re-enable radar and not fault
     non_release_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle,
                            self._lat_maneuver_scripted_toggle, self._lat_road_safe_toggle,
-                           self._lat_jerk_reduced_toggle, self._alpha_long_toggle)
+                           self._lat_poc_toggle, self._lat_jerk_reduced_toggle, self._alpha_long_toggle)
     for item in non_release_toggles:
       item.set_visible(not self._is_release)
 
@@ -178,6 +187,7 @@ class DeveloperLayout(Widget):
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("LateralManeuverScripted", self._lat_maneuver_scripted_toggle),
       ("LateralManeuverRoadSafe", self._lat_road_safe_toggle),
+      ("LateralManeuverPOC", self._lat_poc_toggle),
       ("LateralJerkReduced", self._lat_jerk_reduced_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
@@ -205,6 +215,8 @@ class DeveloperLayout(Widget):
     self._lat_maneuver_scripted_toggle.action_item.set_state(False)
     self._params.put_bool("LateralManeuverRoadSafe", False)
     self._lat_road_safe_toggle.action_item.set_state(False)
+    self._params.put_bool("LateralManeuverPOC", False)
+    self._lat_poc_toggle.action_item.set_state(False)
 
   def _on_long_maneuver_mode(self, state: bool):
     self._params.put_bool("LongitudinalManeuverMode", state)
@@ -216,6 +228,8 @@ class DeveloperLayout(Widget):
     self._lat_maneuver_scripted_toggle.action_item.set_state(False)
     self._params.put_bool("LateralManeuverRoadSafe", False)
     self._lat_road_safe_toggle.action_item.set_state(False)
+    self._params.put_bool("LateralManeuverPOC", False)
+    self._lat_poc_toggle.action_item.set_state(False)
 
   def _on_lat_maneuver_mode(self, state: bool):
     self._params.put_bool("LateralManeuverMode", state)
@@ -230,6 +244,8 @@ class DeveloperLayout(Widget):
       self._lat_maneuver_scripted_toggle.action_item.set_state(False)
       self._params.put_bool("LateralManeuverRoadSafe", False)
       self._lat_road_safe_toggle.action_item.set_state(False)
+      self._params.put_bool("LateralManeuverPOC", False)
+      self._lat_poc_toggle.action_item.set_state(False)
 
   def _on_lat_maneuver_scripted(self, state: bool):
     self._params.put_bool("LateralManeuverScripted", state)
@@ -243,6 +259,8 @@ class DeveloperLayout(Widget):
       self._long_maneuver_toggle.action_item.set_state(False)
       self._params.put_bool("LateralManeuverRoadSafe", False)
       self._lat_road_safe_toggle.action_item.set_state(False)
+      self._params.put_bool("LateralManeuverPOC", False)
+      self._lat_poc_toggle.action_item.set_state(False)
 
   def _on_lat_jerk_reduced(self, state: bool):
     self._params.put_bool("LateralJerkReduced", state)
@@ -259,6 +277,23 @@ class DeveloperLayout(Widget):
       self._long_maneuver_toggle.action_item.set_state(False)
       self._params.put_bool("LateralManeuverScripted", False)
       self._lat_maneuver_scripted_toggle.action_item.set_state(False)
+      self._params.put_bool("LateralManeuverPOC", False)
+      self._lat_poc_toggle.action_item.set_state(False)
+
+  def _on_lat_poc(self, state: bool):
+    self._params.put_bool("LateralManeuverPOC", state)
+    if state:
+      # POC mode requires lateral maneuver mode on, and is exclusive with scripted/road-safe
+      self._params.put_bool("LateralManeuverMode", True)
+      self._lat_maneuver_toggle.action_item.set_state(True)
+      self._params.put_bool("JoystickDebugMode", False)
+      self._joystick_toggle.action_item.set_state(False)
+      self._params.put_bool("LongitudinalManeuverMode", False)
+      self._long_maneuver_toggle.action_item.set_state(False)
+      self._params.put_bool("LateralManeuverScripted", False)
+      self._lat_maneuver_scripted_toggle.action_item.set_state(False)
+      self._params.put_bool("LateralManeuverRoadSafe", False)
+      self._lat_road_safe_toggle.action_item.set_state(False)
 
   def _on_alpha_long_enabled(self, state: bool):
     if state:
