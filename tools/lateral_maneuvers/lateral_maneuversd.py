@@ -142,12 +142,14 @@ EMPTY_ROAD_MANEUVERS = [
 # Physics: lateral_displacement = 0.5 * kappa * v^2 * t_hold^2
 # Budget: max 0.3m displacement (lane is 3.7m wide, half-lane 1.85m)
 #
+# At 30 mph (13.4 m/s, v²=180): dk=0.0016, disp=0.21m, a_lat=0.29 m/s²
 # At 40 mph (17.9 m/s, v²=320): dk=0.0009, disp=0.21m, a_lat=0.29 m/s²
 # At 50 mph (22.4 m/s, v²=502): dk=0.0006, disp=0.22m, a_lat=0.30 m/s²
 # At 60 mph (26.8 m/s, v²=718): dk=0.0004, disp=0.21m, a_lat=0.29 m/s²
 #
 # Hold times kept short (~1-1.2s) because the steering response (200-500ms rise time)
 # IS the measurement. controlsd ramp is only ~55ms at these deltas — not the bottleneck.
+_dk30 = 0.0016   # 1/m, a_lat=0.29 m/s² at 30 mph
 _dk40 = 0.0009   # 1/m, a_lat=0.29 m/s² at 40 mph
 _dk50 = 0.0006   # 1/m, a_lat=0.30 m/s² at 50 mph
 _dk60 = 0.0004   # 1/m, a_lat=0.29 m/s² at 60 mph
@@ -161,27 +163,29 @@ STABLE_STD_THRESHOLD = 0.0001  # 1/m
 _dk70 = 0.0003   # 1/m, a_lat=0.29 m/s² at 70 mph (v^2=980)
 
 # 2x amplitude for amplitude sweep
+_dk30_2x = 0.0032
 _dk40_2x = 0.0018
 _dk50_2x = 0.0012
 _dk60_2x = 0.0008
 _dk70_2x = 0.0006
 
 # doublet dk values
+_dkd30 = 0.0012
 _dkd40 = 0.0007
 _dkd50 = 0.00045
 _dkd60 = 0.0003
 _dkd70 = 0.0002
 
-# Torque ceiling staircase at 50 mph — POC for bottleneck identification.
+# POC staircase amplitudes at 50 mph — bottleneck identification.
 # At 50 mph (v²=502): controlsd wind-up rate = 5.0/502 = 0.00996 1/m/s
-#   1x: dk=0.0006, controlsd ramp 60ms,  a_lat=0.30 m/s², disp=0.11m (0.7s hold)
-#   3x: dk=0.0018, controlsd ramp 181ms, a_lat=0.90 m/s², disp=0.32m
+#   1x: dk=0.0006, controlsd ramp 60ms,  a_lat=0.30 m/s², disp=0.22m
+#   3x: dk=0.0018, controlsd ramp 181ms, a_lat=0.90 m/s², disp=0.36m
 #   6x: dk=0.0036, controlsd ramp 361ms, a_lat=1.81 m/s², disp=0.63m
-# If actual rise time == controlsd ramp time → controlsd is bottleneck.
-# If actual rise time > controlsd ramp time → EPS is bottleneck.
-_stair_1x = _dk50        # 0.0006
-_stair_3x = 0.0018       # 3× road-safe
-_stair_6x = 0.0036       # 6× road-safe, a_lat=1.81 m/s² (under ISO 3.0)
+# If actual rise time matches controlsd ramp → controlsd is bottleneck.
+# If actual rise time exceeds it → EPS is bottleneck.
+_poc_1x = _dk50           # 0.0006
+_poc_3x = 0.0018          # 3x road-safe
+_poc_6x = 0.0036          # 6x road-safe, a_lat=1.81 m/s² (under ISO 3.0)
 
 
 def _multi_step(t, _k, dk=_dk60):
@@ -202,6 +206,10 @@ def _multi_step(t, _k, dk=_dk60):
   if tp < 4.2:
     return 0.0
   return 0.0
+
+
+def _multi_step_30(t, _k, dk=_dk30):
+  return _multi_step(t, _k, dk)
 
 
 def _multi_step_40(t, _k, dk=_dk40):
@@ -243,20 +251,74 @@ def _staircase(t, _kmax, dk):
   return 0.0 if t_in < 0.3 else dk * _STAIR_LEVELS[idx]
 
 
+def _chirp_30(t, _kmax): return _chirp(t, _kmax, _dk30)
 def _chirp_40(t, _kmax): return _chirp(t, _kmax, _dk40)
 def _chirp_50(t, _kmax): return _chirp(t, _kmax, _dk50)
 def _chirp_60(t, _kmax): return _chirp(t, _kmax, _dk60)
 def _chirp_70(t, _kmax): return _chirp(t, _kmax, _dk70)
 
 
+def _staircase_30(t, _kmax): return _staircase(t, _kmax, _dk30)
 def _staircase_40(t, _kmax): return _staircase(t, _kmax, _dk40)
 def _staircase_50(t, _kmax): return _staircase(t, _kmax, _dk50)
 def _staircase_60(t, _kmax): return _staircase(t, _kmax, _dk60)
 def _staircase_70(t, _kmax): return _staircase(t, _kmax, _dk70)
 
 
-# 40 mph: 16.0-20.0 m/s, 50 mph: 20.0-25.0 m/s, 60 mph: 25.0-29.0 m/s, 70 mph: 29.0-34.0 m/s
+# POC: repeatable pulse profiling for empty straight road with real-world disturbances.
+# High-dk return-to-zero pulses at 40 mph, 10 repeats per direction.
+#
+# Why 40 mph: above Harald's 30 mph stability threshold, but controlsd jerk limit is
+# permissive (5.0/320 = 0.0156 1/m/s), so car hardware is the bottleneck — which is
+# what we want to measure. 10 repeats give mean +/- std for repeatability assessment.
+#
+# Why dk=0.004 (not 0.0006): wind gusts produce 0.2-0.5 m/s^2 lateral disturbance.
+# At dk=0.0006 the signal (0.30 m/s^2) is IN the noise. At dk=0.004 the signal
+# (1.28 m/s^2) is 3-6x above it. Each pulse returns to zero — no cumulative drift.
+#
+# At 40 mph (17.9 m/s, v^2=320):
+#   a_lat = 1.28 m/s^2 (well under ISO 3.0)
+#   displacement = 0.64m per pulse (safe on empty road)
+#   controlsd ramp = 0.26s (visible in report — distinguishes controlsd vs car)
+#
+# Pulse shape: 0.3s baseline, 1.0s hold, 0.7s return to zero = 2.0s total.
+# With 3s cooldown: 20 pulses x 5s = 100s per loop.
+_dk_poc = 0.004
+POC_MANEUVERS = (
+  [Maneuver("Pulse R 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk_poc: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True)] * 10 +
+  [Maneuver("Pulse L 40mph", 16.0, 20.0, 2.0, lambda t, _k, dk=_dk_poc: 0.0 if t < 0.3 else (-dk if t < 1.3 else 0.0), relative=True)] * 10
+)
+
+# 30 mph: 12.0-16.0 m/s, 40 mph: 16.0-20.0 m/s, 50 mph: 20.0-25.0 m/s, 60 mph: 25.0-29.0 m/s, 70 mph: 29.0-34.0 m/s
 ROAD_SAFE_MANEUVERS = [
+  # --- 30 mph ---
+  Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up left 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else -dk, relative=True),
+  Maneuver("Step up left 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else -dk, relative=True),
+  Maneuver("Step up left 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else -dk, relative=True),
+  Maneuver("Step down 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down left 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (-dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down left 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (-dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down left 30mph", 12.0, 16.0, 2.0, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (-dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Reversal 30mph", 12.0, 16.0, 2.3, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else -dk), relative=True),
+  Maneuver("Reversal 30mph", 12.0, 16.0, 2.3, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else -dk), relative=True),
+  Maneuver("Reversal 30mph", 12.0, 16.0, 2.3, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else (dk if t < 1.3 else -dk), relative=True),
+  Maneuver("Multi-step 30mph", 12.0, 16.0, 5.1, _multi_step_30, relative=True),
+  Maneuver("Multi-step 30mph", 12.0, 16.0, 5.1, _multi_step_30, relative=True),
+  Maneuver("Doublet 0.5Hz 30mph", 12.0, 16.0, 2.0,
+           lambda t, _k, dk=_dkd30: dk * math.sin(math.pi * t) if t < 1.0 else -dk * math.sin(math.pi * (t - 1.0)), relative=True),
+  Maneuver("Doublet 0.5Hz 30mph", 12.0, 16.0, 2.0,
+           lambda t, _k, dk=_dkd30: dk * math.sin(math.pi * t) if t < 1.0 else -dk * math.sin(math.pi * (t - 1.0)), relative=True),
+  Maneuver("Ramp 30mph", 12.0, 16.0, 2.3, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
+  Maneuver("Ramp 30mph", 12.0, 16.0, 2.3, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk * min((t - 0.3) / 1.5, 1.0), relative=True),
+  Maneuver("Step up 2x 30mph", 12.0, 16.0, 1.2, lambda t, _k, dk=_dk30_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step up 2x 30mph", 12.0, 16.0, 1.2, lambda t, _k, dk=_dk30_2x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Chirp 0.1-2Hz 30mph", 12.0, 16.0, 30.0, _chirp_30, relative=True),
+  Maneuver("Staircase 30mph", 12.0, 16.0, 10.0, _staircase_30, relative=True),
   # --- 40 mph ---
   Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
@@ -369,6 +431,25 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Step up 2x 70mph", 29.0, 34.0, 1.2, lambda t, _k, dk=_dk70_2x: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Chirp 0.1-2Hz 70mph", 29.0, 34.0, 30.0, _chirp_70, relative=True),
   Maneuver("Staircase 70mph", 29.0, 34.0, 10.0, _staircase_70, relative=True),
+]
+
+# POC: Bottleneck identification at 50 mph on straight empty road.
+# 8 maneuvers, ~1 min driving. Each maneuver is independent (cooldown resets heading).
+# Increasing amplitude reveals where EPS can't keep up with controlsd's commanded rate.
+# Step-down at 6x tests wind-down (jerk_down=10 vs jerk_up=5 m/s³).
+STAIRCASE_POC = [
+  # 1x: controlsd ramp finishes in 60ms — rise time is pure EPS response
+  Maneuver("Step 1x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_1x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step 1x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_1x: 0.0 if t < 0.3 else dk, relative=True),
+  # 3x: controlsd ramp takes 181ms — starts to be visible in the data
+  Maneuver("Step 3x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_3x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step 3x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_3x: 0.0 if t < 0.3 else dk, relative=True),
+  # 6x: controlsd ramp takes 361ms — if actual matches this, controlsd is the bottleneck
+  Maneuver("Step 6x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_6x: 0.0 if t < 0.3 else dk, relative=True),
+  Maneuver("Step 6x", 20.0, 25.0, 1.5, lambda t, _k, dk=_poc_6x: 0.0 if t < 0.3 else dk, relative=True),
+  # 6x step down: wind-down rate limit is 2x wind-up — fall should be visibly faster
+  Maneuver("Step down 6x", 20.0, 25.0, 2.0, lambda t, _k, dk=_poc_6x: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True),
+  Maneuver("Step down 6x", 20.0, 25.0, 2.0, lambda t, _k, dk=_poc_6x: 0.0 if t < 0.3 else (dk if t < 1.3 else 0.0), relative=True),
 ]
 
 
@@ -556,7 +637,9 @@ def main():
   sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'modelV2'], poll='modelV2')
   pm = messaging.PubMaster(['lateralManeuverPlan', 'alertDebug'])
 
-  if params.get_bool("LateralManeuverRoadSafe"):
+  if params.get_bool("LateralManeuverPOC"):
+    run_scripted_mode(sm, pm, POC_MANEUVERS)
+  elif params.get_bool("LateralManeuverRoadSafe"):
     run_scripted_mode(sm, pm, ROAD_SAFE_MANEUVERS)
   elif params.get_bool("LateralManeuverScripted"):
     maneuvers = list(PARKING_LOT_MANEUVERS) + list(EMPTY_ROAD_MANEUVERS)
