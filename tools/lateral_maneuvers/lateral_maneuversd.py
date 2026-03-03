@@ -80,7 +80,7 @@ def max_curvature_for_speed(v_ego: float) -> float:
 
 
 # Parking lot maneuvers — openpilot controls speed to 5 m/s (11 mph).
-# Designed for small parking lots: each maneuver ≤ 7.5m, ~120m total.
+# Designed for parking lots: longest maneuver 11.5m (S-curve), ~107m total.
 # At 5 m/s: κ=0.06 → a_lat=1.5 m/s², R=16.7m.
 # Jerk limit NOT the bottleneck (ramps 0→0.06 in 0.3s at 5 m/s),
 # so cross-times measure the car's actual mechanical steering response.
@@ -92,14 +92,14 @@ PARKING_LOT_MANEUVERS = [
   Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
   Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
   Maneuver("Step up", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
-  # Step down: hold κ for 0.8s (converge), then step to 0 for 0.7s (disp≤0.6m)
-  Maneuver("Step down", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: k if t < 0.8 else 0.0, target_speed=_target),
-  Maneuver("Step down", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: k if t < 0.8 else 0.0, target_speed=_target),
-  Maneuver("Step down", 3.0, 7.0, 1.5, lambda t, _kmax, k=_kstep: k if t < 0.8 else 0.0, target_speed=_target),
-  # S-curve reversal: +κ for 0.75s, then -κ for 0.75s (centered, disp≤0.3m/dir)
-  Maneuver("S-curve reversal", 3.0, 7.0, 1.5, lambda t, _kmax, k=_krev: k if t < 0.75 else -k, target_speed=_target),
-  Maneuver("S-curve reversal", 3.0, 7.0, 1.5, lambda t, _kmax, k=_krev: k if t < 0.75 else -k, target_speed=_target),
-  Maneuver("S-curve reversal", 3.0, 7.0, 1.5, lambda t, _kmax, k=_krev: k if t < 0.75 else -k, target_speed=_target),
+  # Step down: 0.3s lead-in, hold κ for 1.0s, then step to 0 for 0.7s
+  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  Maneuver("Step down", 3.0, 7.0, 2.0, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else (k if t < 1.3 else 0.0), target_speed=_target),
+  # S-curve reversal: 0.3s lead-in, +κ for 1.0s, then -κ for 1.0s
+  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
+  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
+  Maneuver("S-curve reversal", 3.0, 7.0, 2.3, lambda t, _kmax, k=_krev: 0.0 if t < 0.3 else (k if t < 1.3 else -k), target_speed=_target),
   # Doublet 0.5Hz: half-cycle +κ then half-cycle -κ (centered)
   Maneuver("Doublet 0.5Hz", 3.0, 7.0, 2.0,
            lambda t, _kmax, k=_krev: k * math.sin(math.pi * t) if t < 1.0 else -k * math.sin(math.pi * (t - 1.0)), target_speed=_target),
