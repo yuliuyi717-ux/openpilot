@@ -16,6 +16,64 @@ from openpilot.tools.lib.logreader import LogReader
 from openpilot.system.hardware.hw import Paths
 
 
+RATING_COLORS = {'excellent': '#2e7d32', 'good': '#558b2f', 'fair': '#f57f17', 'poor': '#c62828'}
+
+
+def rmse_rating(rmse_km):
+  if rmse_km < 0.5:
+    return 'excellent'
+  if rmse_km < 1.0:
+    return 'good'
+  if rmse_km < 2.0:
+    return 'fair'
+  return 'poor'
+
+
+def cost_rating(cost):
+  if cost < 5:
+    return 'excellent'
+  if cost < 20:
+    return 'good'
+  if cost < 50:
+    return 'fair'
+  return 'poor'
+
+
+def colored(value, rating):
+  return f'<span style="color: {RATING_COLORS[rating]}; font-weight: bold">{value}</span>'
+
+
+def _rating_cell(label, rating):
+  return f'<td style="padding: 4px 12px; color: {RATING_COLORS[rating]}">{label}</td>'
+
+
+def _build_explainer():
+  _p = "style='padding: 4px 12px;'"
+  rating_rows = [
+    ('&lt; 0.5 1/km', 'Excellent', 'excellent', '&lt; 5', 'Excellent', 'excellent'),
+    ('0.5 &ndash; 1.0', 'Good', 'good', '5 &ndash; 20', 'Good', 'good'),
+    ('1.0 &ndash; 2.0', 'Fair', 'fair', '20 &ndash; 50', 'Fair', 'fair'),
+    ('&gt; 2.0', 'Poor', 'poor', '&gt; 50', 'Poor', 'poor'),
+  ]
+  parts = [
+    "<details open><summary><h3 style='display: inline-block;'>Scoring</h3></summary>",
+    "<table style='border-collapse: collapse; margin: 10px 0;'>",
+    f"<tr><td {_p}><b>RMSE (1/km)</b></td><td {_p}>Curvature tracking error. Lower is better.</td></tr>",
+    f"<tr><td {_p}><b>Cost</b></td>",
+    f"<td {_p}>Controls challenge score (a_lat = &kappa; &times; v&sup2;). Lower is better.</td></tr>",
+    "</table>",
+    "<table style='border-collapse: collapse; margin: 10px 0;'>",
+    f"<tr><th {_p}>RMSE</th><th {_p}>Quality</th><th {_p}>Cost</th><th {_p}>Quality</th></tr>",
+  ]
+  for r, rl, rc, c, cl, cc in rating_rows:
+    parts.append(f"<tr>{_rating_cell(r, rc)}{_rating_cell(rl, rc)}{_rating_cell(c, cc)}{_rating_cell(cl, cc)}</tr>")
+  parts.append("</table></details>\n")
+  return "\n".join(parts)
+
+
+SCORE_EXPLAINER = _build_explainer()
+
+
 def format_car_params(CP):
   return pprint.pformat({k: v for k, v in CP.to_dict().items() if not k.endswith('DEPRECATED')}, indent=2)
 
@@ -36,6 +94,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
   if _description is not None:
     builder.append(f"<h3>Description: {_description}</h3>\n")
   builder.append(f"<details><summary><h3 style='display: inline-block;'>CarParams</h3></summary><pre>{format_car_params(CP)}</pre></details>\n")
+  builder.append(SCORE_EXPLAINER)
   builder.append('{ summary }')  # to be replaced below
   for description, runs in maneuvers:
     print(f'plotting maneuver: {description}, runs: {len(runs)}')
@@ -53,24 +112,43 @@ def report(platform, route, _description, CP, ID, maneuvers):
       t_controlsState = [(t - t_controlsState[0]) / 1e9 for t in t_controlsState]
       t_lateralPlan = [(t - t_lateralPlan[0]) / 1e9 for t in t_lateralPlan]
 
-      # maneuver validity
+      # maneuver validity: exclude runs where lat control dropped or driver overrode
       latActive = [m.latActive for m in carControl]
-      maneuver_valid = all(latActive)
+      steering_pressed = [m.steeringPressed for m in carState]
+      maneuver_valid = all(latActive) and not any(steering_pressed)
+
+      invalid_reasons = []
+      if not all(latActive):
+        invalid_reasons.append("lat inactive")
+      if any(steering_pressed):
+        invalid_reasons.append("steering override")
 
       _open = 'open' if maneuver_valid else ''
-      title = f'Run #{int(run)+1}' + (' <span style="color: red">(invalid maneuver!)</span>' if not maneuver_valid else '')
+      title = f'Run #{int(run)+1}'
+      if invalid_reasons:
+        title += f' <span style="color: red">({", ".join(invalid_reasons)})</span>'
 
       builder.append(f"<details {_open}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
 
-      # tracking error: use controlsState.desiredCurvature + controlsState.curvature (same message, aligned)
-      # this matches lateral_score.py's compute_score usage
+      # score on frames without steering override
       desired_arr = np.array([m.desiredCurvature for m in controlsState])
       actual_arr = np.array([m.curvature for m in controlsState])
+      raw_t_cs = [m.logMonoTime for m in msgs if m.which() == 'controlsState']
+      raw_t_car = [m.logMonoTime for m in msgs if m.which() == 'carState']
+      pressed_interp = np.interp(raw_t_cs, raw_t_car, [float(m.steeringPressed) for m in carState]) > 0.5
+      v_ego_arr = np.interp(raw_t_cs, raw_t_car, [m.vEgo for m in carState])
+      mask = ~pressed_interp
       dt = np.median(np.diff(t_controlsState)) if len(t_controlsState) > 1 else 0.05
-      score = compute_score(desired_arr, actual_arr, dt)
+      score = compute_score(desired_arr[mask], actual_arr[mask], dt, v_ego_arr[mask])
       rmse = score.get("tracking_rmse", float('nan'))
       total = score["total_cost"]
-      builder.append(f'<h3 style="font-weight: normal">RMSE: <strong>{rmse:.6f} 1/m</strong>, cost: <strong>{total:.4f}</strong></h3>')
+      rmse_km = rmse * 1000
+      rmse_str = colored(f'{rmse_km:.2f} 1/km', rmse_rating(rmse_km))
+      cost_str = colored(f'{total:.4f}', cost_rating(total))
+      tracking = score["tracking_cost"]
+      jerk = score["jerk_cost"]
+      builder.append(f'<h3 style="font-weight: normal">RMSE: {rmse_str}, cost: {cost_str}'
+                     + f' <small>(tracking: {tracking:.2f}, jerk: {jerk:.2f})</small></h3>')
       if maneuver_valid:
         maneuver_scores[description].append(score)
 
@@ -107,14 +185,16 @@ def report(platform, route, _description, CP, ID, maneuvers):
       builder.append("</details>\n")
 
   summary = ["<h2>Summary</h2>\n"]
-  cols = ['maneuver', 'runs', 'mean RMSE', 'mean total cost']
+  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost']
   table = []
   for description, runs in maneuvers:
     scores = maneuver_scores[description]
     row = [description, len(runs)]
     if scores:
-      row.append(round(np.mean([s.get('tracking_rmse', float('nan')) for s in scores]), 6))
-      row.append(round(np.mean([s['total_cost'] for s in scores]), 4))
+      mean_rmse_km = np.mean([s.get('tracking_rmse', float('nan')) for s in scores]) * 1000
+      mean_cost = np.mean([s['total_cost'] for s in scores])
+      row.append(colored(f'{mean_rmse_km:.2f}', rmse_rating(mean_rmse_km)))
+      row.append(colored(f'{mean_cost:.4f}', cost_rating(mean_cost)))
     table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
 

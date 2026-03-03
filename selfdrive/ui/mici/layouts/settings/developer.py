@@ -165,7 +165,9 @@ class DeveloperLayoutMici(NavScroller):
     self._joystick_toggle.set_checked(False)
     ui_state.params.put_bool("LongitudinalManeuverMode", False)
     self._long_maneuver_toggle.set_checked(False)
-    if not state:
+    if state:
+      ui_state.params.put_bool("ExperimentalMode", False)
+    else:
       ui_state.params.put_bool("LateralManeuverScripted", False)
       self._lat_maneuver_scripted_toggle.set_checked(False)
     restart_needed_callback(state)

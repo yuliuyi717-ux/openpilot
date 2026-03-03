@@ -19,19 +19,19 @@ from collections.abc import Callable
 import numpy as np
 
 from cereal import messaging, car
-from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
 # curve detection (highway mode)
-MIN_CURVATURE = 0.001       # 1/m (~1000m radius), catches gentle highway curves
+MIN_CURVATURE = 0.0015      # 1/m (~667m radius), ignores micro-curves
 MAX_CURVATURE_STD = 0.001   # 1/m, max std to consider "steady"
+MAX_HALF_DRIFT = 0.0005     # 1/m, max diff between first/second half means (rejects curve entry/exit)
 DETECT_SECONDS = 2.0        # seconds of steady curvature to trigger
 MIN_SPEED = 5.0             # m/s (~11 mph)
 
 # hold phase
-HOLD_SECONDS = 3.0          # how long to hold the locked curvature
+HOLD_SECONDS = 2.0          # how long to hold the locked curvature
 
 # cooldown
 COOLDOWN_SECONDS = 3.0      # wait between segments
@@ -126,7 +126,7 @@ EMPTY_ROAD_MANEUVERS = [
 ]
 
 
-def run_highway_mode(sm, pm, CP):
+def run_highway_mode(sm, pm):
   """Detect-lock-hold on natural curves. Safe around traffic."""
   curvature_history = collections.deque(maxlen=DETECT_FRAMES)
   locked_curvature = 0.0
@@ -178,7 +178,11 @@ def run_highway_mode(sm, pm, CP):
         curv_mean = np.mean(curv_array)
         curv_std = np.std(curv_array)
 
-        if abs(curv_mean) > MIN_CURVATURE and curv_std < MAX_CURVATURE_STD:
+        # half-window drift check: reject curve entry/exit where curvature is ramping
+        half = DETECT_FRAMES // 2
+        half_drift = abs(np.mean(curv_array[:half]) - np.mean(curv_array[half:]))
+
+        if abs(curv_mean) > MIN_CURVATURE and curv_std < MAX_CURVATURE_STD and half_drift < MAX_HALF_DRIFT:
           locked_curvature = float(curv_mean)
           hold_frames = HOLD_FRAMES
           curvature_history.clear()
@@ -198,8 +202,6 @@ def run_highway_mode(sm, pm, CP):
 
     plan_send.lateralManeuverPlan.desiredCurvature = curvature
     pm.send('lateralManeuverPlan', plan_send)
-
-    publish_common(sm, pm, CP, v_ego)
 
 
 def run_scripted_mode(sm, pm, CP):
@@ -278,41 +280,19 @@ def run_scripted_mode(sm, pm, CP):
     plan_send.lateralManeuverPlan.desiredCurvature = curvature
     pm.send('lateralManeuverPlan', plan_send)
 
-    publish_common(sm, pm, CP, v_ego)
-
-
-def publish_common(sm, pm, CP, v_ego):
-  """Publish longitudinalPlan and driverAssistance (shared by both modes)."""
-  long_plan_send = messaging.new_message('longitudinalPlan')
-  long_plan_send.valid = sm.all_checks()
-  longitudinalPlan = long_plan_send.longitudinalPlan
-
-  v_cruise = sm['carState'].vCruise * CV.KPH_TO_MS
-  longitudinalPlan.aTarget = 0.0
-  longitudinalPlan.shouldStop = v_ego < CP.vEgoStopping
-  longitudinalPlan.allowBrake = True
-  longitudinalPlan.allowThrottle = True
-  longitudinalPlan.hasLead = True
-  longitudinalPlan.speeds = [max(v_cruise, 0.2)]
-  pm.send('longitudinalPlan', long_plan_send)
-
-  assistance_send = messaging.new_message('driverAssistance')
-  assistance_send.valid = True
-  pm.send('driverAssistance', assistance_send)
-
 
 def main():
   params = Params()
   cloudlog.info("lateral_maneuversd is waiting for CarParams")
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
 
-  sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2'], poll='modelV2')
-  pm = messaging.PubMaster(['lateralManeuverPlan', 'longitudinalPlan', 'driverAssistance', 'alertDebug'])
+  sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'modelV2'], poll='modelV2')
+  pm = messaging.PubMaster(['lateralManeuverPlan', 'alertDebug'])
 
   if params.get_bool("LateralManeuverScripted"):
     run_scripted_mode(sm, pm, CP)
   else:
-    run_highway_mode(sm, pm, CP)
+    run_highway_mode(sm, pm)
 
 
 if __name__ == "__main__":

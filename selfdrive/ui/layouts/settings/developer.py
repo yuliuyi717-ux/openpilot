@@ -196,7 +196,9 @@ class DeveloperLayout(Widget):
     self._joystick_toggle.action_item.set_state(False)
     self._params.put_bool("LongitudinalManeuverMode", False)
     self._long_maneuver_toggle.action_item.set_state(False)
-    if not state:
+    if state:
+      self._params.put_bool("ExperimentalMode", False)
+    else:
       self._params.put_bool("LateralManeuverScripted", False)
       self._lat_maneuver_scripted_toggle.action_item.set_state(False)
 

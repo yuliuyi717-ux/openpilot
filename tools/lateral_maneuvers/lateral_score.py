@@ -82,8 +82,12 @@ def extract_lateral_signals(lr):
   }
 
 
-def compute_score(desired, actual, dt):
-  """Controls challenge cost function adapted for curvature.
+def compute_score(desired, actual, dt, v_ego=None):
+  """Controls challenge cost function.
+
+  Converts curvature to lateral acceleration (a_lat = κ × v²) when v_ego
+  is provided, so cost numbers are directly comparable to the comma controls
+  challenge. Falls back to raw curvature if v_ego is not available.
 
   lataccel_cost = mean((actual - desired)^2) * 100
   jerk_cost     = mean((diff(actual) / dt)^2) * 100
@@ -92,10 +96,23 @@ def compute_score(desired, actual, dt):
   if len(desired) < 2:
     return {'tracking_cost': np.nan, 'jerk_cost': np.nan, 'total_cost': np.nan, 'n': len(desired)}
 
-  tracking_error = actual - desired
-  tracking_cost = np.mean(tracking_error ** 2) * 100
+  # curvature RMSE (always in 1/m, speed-independent)
+  curvature_error = actual - desired
+  curvature_rmse = float(np.sqrt(np.mean(curvature_error ** 2)))
 
-  jerk = np.diff(actual) / dt
+  # cost in lateral acceleration space (comparable to controls challenge)
+  if v_ego is not None:
+    v2 = np.maximum(v_ego, 1.0) ** 2
+    desired_lat = desired * v2
+    actual_lat = actual * v2
+  else:
+    desired_lat = desired
+    actual_lat = actual
+
+  lat_error = actual_lat - desired_lat
+  tracking_cost = np.mean(lat_error ** 2) * 100
+
+  jerk = np.diff(actual_lat) / dt
   jerk_cost = np.mean(jerk ** 2) * 100
 
   total_cost = 50 * tracking_cost + jerk_cost
@@ -104,7 +121,7 @@ def compute_score(desired, actual, dt):
     'tracking_cost': tracking_cost,
     'jerk_cost': jerk_cost,
     'total_cost': total_cost,
-    'tracking_rmse': np.sqrt(np.mean(tracking_error ** 2)),
+    'tracking_rmse': curvature_rmse,
     'n': len(desired),
   }
 
@@ -127,7 +144,7 @@ def score_route(signals):
   dt = np.median(np.diff(t))
 
   # overall score
-  overall = compute_score(desired, actual, dt)
+  overall = compute_score(desired, actual, dt, v)
 
   # by speed bin
   speed_scores = {}
@@ -135,7 +152,7 @@ def score_route(signals):
     lo, hi = SPEED_BINS[i], SPEED_BINS[i + 1]
     m = (v >= lo) & (v < hi)
     if m.sum() >= 10:
-      speed_scores[f'{lo}-{hi} m/s'] = compute_score(desired[m], actual[m], dt)
+      speed_scores[f'{lo}-{hi} m/s'] = compute_score(desired[m], actual[m], dt, v[m])
 
   # by curvature magnitude bin
   curv_scores = {}
@@ -144,7 +161,7 @@ def score_route(signals):
     lo, hi = CURVATURE_BINS[i], CURVATURE_BINS[i + 1]
     m = (abs_desired >= lo) & (abs_desired < hi)
     if m.sum() >= 10:
-      curv_scores[f'{lo:.3f}-{hi:.3f} 1/m'] = compute_score(desired[m], actual[m], dt)
+      curv_scores[f'{lo:.3f}-{hi:.3f} 1/m'] = compute_score(desired[m], actual[m], dt, v[m])
 
   return {
     'overall': overall,
@@ -158,11 +175,11 @@ def score_route(signals):
 
 def format_score_table(scores_dict, label):
   """Format a dict of {bin_name: score_dict} into a table."""
-  cols = [label, 'total_cost', 'tracking', 'jerk', 'rmse (1/m)', 'samples']
+  cols = [label, 'total_cost', 'tracking', 'jerk', 'rmse (1/km)', 'samples']
   rows = []
   for name, s in sorted(scores_dict.items()):
     rows.append([name, f'{s["total_cost"]:.4f}', f'{s["tracking_cost"]:.6f}',
-                 f'{s["jerk_cost"]:.4f}', f'{s["tracking_rmse"]:.6f}', s['n']])
+                 f'{s["jerk_cost"]:.4f}', f'{s["tracking_rmse"] * 1000:.2f}', s['n']])
   return tabulate(rows, headers=cols, tablefmt='simple', numalign='right')
 
 
@@ -178,7 +195,7 @@ def print_results(results, platform):
   print(f'  total_cost:    {o["total_cost"]:.4f}')
   print(f'  tracking_cost: {o["tracking_cost"]:.6f}')
   print(f'  jerk_cost:     {o["jerk_cost"]:.4f}')
-  print(f'  tracking RMSE: {o["tracking_rmse"]:.6f} 1/m')
+  print(f'  tracking RMSE: {o["tracking_rmse"] * 1000:.2f} 1/km')
   print(f'  samples:       {o["n"]}')
 
   if results['by_speed']:
@@ -210,7 +227,8 @@ def generate_report(signals, results, platform, route, CP, ID):
     f"<h3>{route}</h3>\n",
     f"<h3>{ID.gitCommit}, {ID.gitBranch}, {ID.gitRemote}</h3>\n",
     f"<h2>Overall: {o['total_cost']:.4f}</h2>\n",
-    f"<p>tracking={o['tracking_cost']:.6f}, jerk={o['jerk_cost']:.4f}, RMSE={o['tracking_rmse']:.6f} 1/m, active={results['active_seconds']:.0f}s</p>\n",
+    f"<p>tracking={o['tracking_cost']:.6f}, jerk={o['jerk_cost']:.4f}, RMSE={o['tracking_rmse'] * 1000:.2f} 1/km, "
+    + f"active={results['active_seconds']:.0f}s</p>\n",
     f"<details><summary><h3 style='display:inline-block'>CarParams</h3></summary><pre>{format_car_params(CP)}</pre></details>\n",
   ]
 
@@ -219,15 +237,15 @@ def generate_report(signals, results, platform, route, CP, ID):
     builder.append("<h2>By Speed</h2>\n")
     builder.append(tabulate(
       [[name, f'{s["total_cost"]:.4f}', f'{s["tracking_cost"]:.6f}', f'{s["jerk_cost"]:.4f}',
-        f'{s["tracking_rmse"]:.6f}', s['n']] for name, s in sorted(results['by_speed'].items())],
-      headers=['speed', 'total', 'tracking', 'jerk', 'rmse', 'n'], tablefmt='html', numalign='right') + '\n')
+        f'{s["tracking_rmse"] * 1000:.2f}', s['n']] for name, s in sorted(results['by_speed'].items())],
+      headers=['speed', 'total', 'tracking', 'jerk', 'rmse (1/km)', 'n'], tablefmt='html', numalign='right') + '\n')
 
   if results['by_curvature']:
     builder.append("<h2>By Curvature</h2>\n")
     builder.append(tabulate(
       [[name, f'{s["total_cost"]:.4f}', f'{s["tracking_cost"]:.6f}', f'{s["jerk_cost"]:.4f}',
-        f'{s["tracking_rmse"]:.6f}', s['n']] for name, s in sorted(results['by_curvature'].items())],
-      headers=['curvature', 'total', 'tracking', 'jerk', 'rmse', 'n'], tablefmt='html', numalign='right') + '\n')
+        f'{s["tracking_rmse"] * 1000:.2f}', s['n']] for name, s in sorted(results['by_curvature'].items())],
+      headers=['curvature', 'total', 'tracking', 'jerk', 'rmse (1/km)', 'n'], tablefmt='html', numalign='right') + '\n')
 
   # time series plot
   t = signals['t']
