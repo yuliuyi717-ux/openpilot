@@ -100,8 +100,8 @@ class DeveloperLayout(Widget):
     )
 
     self._lat_jerk_reduced_toggle = toggle_item(
-      lambda: tr("Reduced Lateral Jerk (1.5 m/s\u00b3)"),
-      description="Reduce lateral jerk limit from 5.0 to 1.5 m/s\u00b3. For A/B testing with the lateral report.",
+      lambda: tr("Reduced Lateral Jerk (1.0 m/s\u00b3)"),
+      description="Reduce lateral jerk limit from 5.0 to 1.0 m/s\u00b3. For A/B testing with the lateral report.",
       initial_state=self._params.get_bool("LateralJerkReduced"),
       callback=self._on_lat_jerk_reduced,
       enabled=ui_state.is_offroad,

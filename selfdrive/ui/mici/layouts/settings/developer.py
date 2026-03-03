@@ -63,7 +63,7 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_poc_toggle = BigToggle("POC pulse profiling",
                                       initial_state=ui_state.params.get_bool("LateralManeuverPOC"),
                                       toggle_callback=self._on_lat_poc)
-    self._lat_jerk_reduced_toggle = BigToggle("reduced lateral jerk (1.5)",
+    self._lat_jerk_reduced_toggle = BigToggle("reduced lateral jerk (1.0)",
                                               initial_state=ui_state.params.get_bool("LateralJerkReduced"),
                                               toggle_callback=self._on_lat_jerk_reduced)
     self._alpha_long_toggle = BigToggle("alpha longitudinal",

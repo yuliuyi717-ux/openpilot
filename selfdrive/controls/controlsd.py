@@ -49,8 +49,8 @@ class Controls:
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
 
-    # Reduced lateral jerk for A/B testing (1.5 vs 5.0 m/s^3)
-    self.max_jerk = 1.5 if self.params.get_bool("LateralJerkReduced") else None
+    # Reduced lateral jerk for A/B testing (1.0 vs 5.0 m/s^3)
+    self.max_jerk = 1.0 if self.params.get_bool("LateralJerkReduced") else None
 
     self.LoC = LongControl(self.CP)
     self.VM = VehicleModel(self.CP)
