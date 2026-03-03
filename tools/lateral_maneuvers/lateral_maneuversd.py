@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Lateral maneuver daemon — two modes for profiling lateral performance.
+Lateral maneuver daemon — three modes for profiling lateral performance.
 
 Mode 1 (Highway): Detect-lock-hold on natural curves. Safe around traffic.
   Monitors actual vehicle curvature. When a steady curve is detected
@@ -10,6 +10,11 @@ Mode 2 (Scripted): Iterate through scripted maneuvers. EMPTY SPACE ONLY.
   Executes parking-lot and empty-road maneuvers (circles, S-curves, steps,
   sinusoids, ramps) to systematically profile lateral response.
   Selected via LateralManeuverScripted param.
+
+Mode 3 (Road-Safe): Step response on normal roads. Safe around traffic.
+  Commands small curvature deltas on top of current road curvature to measure
+  wind-up/wind-down response. Stays within lane at 30-45 mph.
+  Selected via LateralManeuverRoadSafe param.
 """
 import collections
 import math
@@ -63,6 +68,7 @@ class Maneuver:
   max_speed: float     # m/s
   duration: float      # seconds
   curvature_fn: Callable[[float, float], float]  # (time, max_curvature) -> curvature
+  relative: bool = False  # if True, curvature_fn returns delta from baseline (road-safe mode)
 
 
 def max_curvature_for_speed(v_ego: float) -> float:
@@ -123,6 +129,50 @@ EMPTY_ROAD_MANEUVERS = [
     min_speed=15.0, max_speed=25.0, duration=5.0,
     curvature_fn=lambda t, kmax: (0.8 * kmax * t / 3.0) if t < 3.0 else 0.8 * kmax,
   ),
+]
+
+# Road-safe maneuvers: small curvature deltas on top of current road curvature.
+# Safe on any road — lateral displacement stays within lane.
+# At 60 mph (26.8 m/s), delta 0.0005 → 0.72m displacement in 2s, lat_accel 0.36 m/s^2
+# At 70 mph (31.3 m/s), delta 0.00035 → 0.69m displacement in 2s, lat_accel 0.34 m/s^2
+DELTA_CURVATURE_60 = 0.0005   # 1/m, safe at highway speeds
+DELTA_CURVATURE_70 = 0.00035  # 1/m, safe at 70+ mph
+
+_dk60 = DELTA_CURVATURE_60
+_dk70 = DELTA_CURVATURE_70
+
+ROAD_SAFE_MANEUVERS = [
+  # Wind-up step at 60 mph: 0.5s baseline, then step to +delta for 3.5s
+  Maneuver("Step up 60mph", 25.0, 29.0, 4.0, lambda t, _k, dk=_dk60: 0.0 if t < 0.5 else dk, relative=True),
+  Maneuver("Step up 60mph", 25.0, 29.0, 4.0, lambda t, _k, dk=_dk60: 0.0 if t < 0.5 else dk, relative=True),
+  Maneuver("Step up 60mph", 25.0, 29.0, 4.0, lambda t, _k, dk=_dk60: 0.0 if t < 0.5 else dk, relative=True),
+  # Wind-down step at 60 mph: hold delta for 3s (converge), then step to 0 for 3s
+  Maneuver("Step down 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else 0.0, relative=True),
+  Maneuver("Step down 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else 0.0, relative=True),
+  Maneuver("Step down 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else 0.0, relative=True),
+  # Pulse at 60 mph: 0.5s baseline, step up for 3s, then back to 0 for 2.5s
+  Maneuver("Pulse 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if 0.5 < t < 3.5 else 0.0, relative=True),
+  Maneuver("Pulse 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if 0.5 < t < 3.5 else 0.0, relative=True),
+  Maneuver("Pulse 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if 0.5 < t < 3.5 else 0.0, relative=True),
+  # Reversal at 60 mph: +delta for 3s, then -delta for 3s
+  Maneuver("Reversal 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else -dk, relative=True),
+  Maneuver("Reversal 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else -dk, relative=True),
+  Maneuver("Reversal 60mph", 25.0, 29.0, 6.0, lambda t, _k, dk=_dk60: dk if t < 3.0 else -dk, relative=True),
+  # Wind-up step at 70 mph with smaller delta
+  Maneuver("Step up 70mph", 29.0, 34.0, 4.0, lambda t, _k, dk=_dk70: 0.0 if t < 0.5 else dk, relative=True),
+  Maneuver("Step up 70mph", 29.0, 34.0, 4.0, lambda t, _k, dk=_dk70: 0.0 if t < 0.5 else dk, relative=True),
+  Maneuver("Step up 70mph", 29.0, 34.0, 4.0, lambda t, _k, dk=_dk70: 0.0 if t < 0.5 else dk, relative=True),
+  # Wind-down step at 70 mph: hold delta for 3s (converge), then step to 0 for 3s
+  Maneuver("Step down 70mph", 29.0, 34.0, 6.0, lambda t, _k, dk=_dk70: dk if t < 3.0 else 0.0, relative=True),
+  Maneuver("Step down 70mph", 29.0, 34.0, 6.0, lambda t, _k, dk=_dk70: dk if t < 3.0 else 0.0, relative=True),
+  Maneuver("Step down 70mph", 29.0, 34.0, 6.0, lambda t, _k, dk=_dk70: dk if t < 3.0 else 0.0, relative=True),
+  # Sinusoidal 0.3Hz at 60 mph: ~2 full cycles
+  Maneuver("Sinusoidal 0.3Hz 60mph", 25.0, 29.0, 6.7,
+           lambda t, _k, dk=_dk60: dk * math.sin(2 * math.pi * 0.3 * t), relative=True),
+  Maneuver("Sinusoidal 0.3Hz 60mph", 25.0, 29.0, 6.7,
+           lambda t, _k, dk=_dk60: dk * math.sin(2 * math.pi * 0.3 * t), relative=True),
+  Maneuver("Sinusoidal 0.3Hz 60mph", 25.0, 29.0, 6.7,
+           lambda t, _k, dk=_dk60: dk * math.sin(2 * math.pi * 0.3 * t), relative=True),
 ]
 
 
@@ -204,25 +254,21 @@ def run_highway_mode(sm, pm):
     pm.send('lateralManeuverPlan', plan_send)
 
 
-def run_scripted_mode(sm, pm, CP):
-  """Iterate scripted maneuvers. EMPTY SPACE ONLY."""
-  # Build maneuver list, skipping parking lot maneuvers if minSteerSpeed > 0
-  maneuvers = []
-  if CP.minSteerSpeed <= 0:
-    maneuvers.extend(PARKING_LOT_MANEUVERS)
-  maneuvers.extend(EMPTY_ROAD_MANEUVERS)
-
+def run_scripted_mode(sm, pm, maneuvers):
+  """Iterate scripted maneuvers."""
   maneuver_idx = 0
   frames_remaining = 0
   frames_total = 0
   cooldown_frames = 0
   segment_count = 0
+  baseline_curvature = 0.0
 
   while True:
     sm.update()
 
     v_ego = max(sm['carState'].vEgo, 0)
     lat_active = sm['carControl'].latActive
+    actual_curvature = sm['controlsState'].curvature
 
     alert_msg = messaging.new_message('alertDebug')
     alert_msg.valid = True
@@ -241,12 +287,14 @@ def run_scripted_mode(sm, pm, CP):
       m = maneuvers[maneuver_idx]
       t = (frames_total - frames_remaining) * DT_MDL
       kmax = max_curvature_for_speed(v_ego)
-      curvature = m.curvature_fn(t, kmax)
+      raw = m.curvature_fn(t, kmax)
+      curvature = baseline_curvature + raw if m.relative else raw
       frames_remaining -= 1
       plan_send.valid = True
 
+      safety_note = m.description if m.relative else f'{m.description} EMPTY SPACE REQUIRED'
       alert_msg.alertDebug.alertText1 = f'Maneuver Active: {curvature:0.4f} 1/m ({frames_remaining * DT_MDL:.1f}s left)'
-      alert_msg.alertDebug.alertText2 = f'{m.description} EMPTY SPACE REQUIRED'
+      alert_msg.alertDebug.alertText2 = safety_note
 
       if frames_remaining == 0:
         cooldown_frames = COOLDOWN_FRAMES
@@ -257,7 +305,7 @@ def run_scripted_mode(sm, pm, CP):
       cooldown_frames -= 1
       plan_send.valid = False
       alert_msg.alertDebug.alertText1 = f'Cooldown ({cooldown_frames * DT_MDL:.0f}s)'
-      alert_msg.alertDebug.alertText2 = f'{segment_count}/{len(maneuvers)} EMPTY SPACE REQUIRED'
+      alert_msg.alertDebug.alertText2 = f'{segment_count}/{len(maneuvers)}'
 
     elif lat_active:
       # waiting for speed window
@@ -267,13 +315,14 @@ def run_scripted_mode(sm, pm, CP):
       if m.min_speed <= v_ego <= m.max_speed:
         frames_total = int(m.duration / DT_MDL)
         frames_remaining = frames_total
+        baseline_curvature = actual_curvature if m.relative else 0.0
       else:
         alert_msg.alertDebug.alertText1 = f'Need {m.min_speed:.0f}-{m.max_speed:.0f} m/s ({v_ego:.0f} m/s)'
-        alert_msg.alertDebug.alertText2 = f'Next: {m.description} EMPTY SPACE REQUIRED'
+        alert_msg.alertDebug.alertText2 = f'Next: {m.description}'
     else:
       plan_send.valid = False
       alert_msg.alertDebug.alertText1 = 'Waiting for lateral control'
-      alert_msg.alertDebug.alertText2 = 'EMPTY SPACE REQUIRED'
+      alert_msg.alertDebug.alertText2 = f'Next: {maneuvers[maneuver_idx].description}'
 
     pm.send('alertDebug', alert_msg)
 
@@ -289,8 +338,14 @@ def main():
   sm = messaging.SubMaster(['carState', 'carControl', 'controlsState', 'modelV2'], poll='modelV2')
   pm = messaging.PubMaster(['lateralManeuverPlan', 'alertDebug'])
 
-  if params.get_bool("LateralManeuverScripted"):
-    run_scripted_mode(sm, pm, CP)
+  if params.get_bool("LateralManeuverRoadSafe"):
+    run_scripted_mode(sm, pm, ROAD_SAFE_MANEUVERS)
+  elif params.get_bool("LateralManeuverScripted"):
+    maneuvers = []
+    if CP.minSteerSpeed <= 0:
+      maneuvers.extend(PARKING_LOT_MANEUVERS)
+    maneuvers.extend(EMPTY_ROAD_MANEUVERS)
+    run_scripted_mode(sm, pm, maneuvers)
   else:
     run_highway_mode(sm, pm)
 

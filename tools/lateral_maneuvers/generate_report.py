@@ -11,6 +11,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from openpilot.common.utils import tabulate
 
+from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_JERK, MAX_LATERAL_JERK_DOWN
 from openpilot.tools.lateral_maneuvers.lateral_score import compute_score
 from openpilot.tools.lib.logreader import LogReader
 from openpilot.system.hardware.hw import Paths
@@ -72,6 +73,55 @@ def _build_explainer():
 
 
 SCORE_EXPLAINER = _build_explainer()
+
+
+def compute_cross_times(t_plan, desired_plan, t_cs, actual_cs):
+  """Detect step transitions in desired curvature and find cross times in actual.
+
+  Returns list of dicts with keys: time (seconds), direction ('up'/'down'), step_time, target.
+  """
+  cross_times = []
+  desired_arr = np.array(desired_plan)
+  t_plan_arr = np.array(t_plan)
+  actual_arr = np.array(actual_cs)
+  t_cs_arr = np.array(t_cs)
+
+  if len(desired_arr) < 2 or len(actual_arr) < 2:
+    return cross_times
+
+  # Detect large step changes in desired curvature
+  diffs = np.abs(np.diff(desired_arr))
+  step_indices = np.where(diffs > 0.0005)[0]  # 0.0005 1/m minimum step
+
+  for idx in step_indices:
+    step_time = t_plan_arr[idx + 1]
+    target = desired_arr[idx + 1]
+    pre_value = desired_arr[idx]
+
+    # Find actual curvature at step time
+    cs_start_idx = np.searchsorted(t_cs_arr, step_time)
+    if cs_start_idx >= len(actual_arr):
+      continue
+
+    actual_at_step = actual_arr[max(0, cs_start_idx - 1)]
+    stepping_up = target > actual_at_step
+
+    # Search for crossing in actual curvature after the step
+    search_window = actual_arr[cs_start_idx:]
+    search_times = t_cs_arr[cs_start_idx:]
+
+    if stepping_up:
+      crossings = np.where(search_window >= target)[0]
+    else:
+      crossings = np.where(search_window <= target)[0]
+
+    direction = "up" if abs(target) > abs(pre_value) else "down"
+    if len(crossings) > 0:
+      cross_times.append({'time': search_times[crossings[0]] - step_time, 'direction': direction})
+    else:
+      cross_times.append({'time': float('nan'), 'direction': direction})
+
+  return cross_times
 
 
 def format_car_params(CP):
@@ -147,14 +197,39 @@ def report(platform, route, _description, CP, ID, maneuvers):
       cost_str = colored(f'{total:.4f}', cost_rating(total))
       tracking = score["tracking_cost"]
       jerk = score["jerk_cost"]
+      # Curvature cross time
+      cross_times = compute_cross_times(t_lateralPlan, [m.desiredCurvature for m in lateralPlan],
+                                         t_controlsState, [m.curvature for m in controlsState])
+      cross_up = [c['time'] for c in cross_times if c['direction'] == 'up' and np.isfinite(c['time'])]
+      cross_down = [c['time'] for c in cross_times if c['direction'] == 'down' and np.isfinite(c['time'])]
+      cross_str = ''
+      if cross_up:
+        cross_str += f', cross(up): {np.mean(cross_up):.3f}s'
+      if cross_down:
+        cross_str += f', cross(down): {np.mean(cross_down):.3f}s'
+
       builder.append(f'<h3 style="font-weight: normal">RMSE: {rmse_str}, cost: {cost_str}'
-                     + f' <small>(tracking: {tracking:.2f}, jerk: {jerk:.2f})</small></h3>')
+                     + f' <small>(tracking: {tracking:.2f}, jerk: {jerk:.2f}{cross_str})</small></h3>')
       if maneuver_valid:
+        score['cross_up'] = cross_up
+        score['cross_down'] = cross_down
         maneuver_scores[description].append(score)
 
+      # Compute curvature rate for bottleneck overlay
+      actual_curv_arr = np.array([m.curvature for m in controlsState])
+      t_cs_arr = np.array(t_controlsState)
+      curv_rate = np.diff(actual_curv_arr) / np.maximum(np.diff(t_cs_arr), 1e-6)
+      t_curv_rate = t_cs_arr[:-1]
+
+      # Controlsd limit at mean speed
+      mean_v = np.mean(v_ego_arr) if len(v_ego_arr) > 0 else 15.0
+      v_sq = max(mean_v, 1.0) ** 2
+      controlsd_limit_up = MAX_LATERAL_JERK / v_sq
+      controlsd_limit_down = MAX_LATERAL_JERK_DOWN / v_sq
+
       plt.rcParams['font.size'] = 40
-      fig = plt.figure(figsize=(30, 26))
-      ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
+      fig = plt.figure(figsize=(30, 32))
+      ax = fig.subplots(5, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 3, 1, 1]})
 
       ax[0].grid(linewidth=4)
       ax[0].plot(t_lateralPlan, [m.desiredCurvature for m in lateralPlan], label='desiredCurvature', linewidth=6)
@@ -162,14 +237,26 @@ def report(platform, route, _description, CP, ID, maneuvers):
       ax[0].set_ylabel('Curvature (1/m)')
       ax[0].legend(prop={'size': 30})
 
+      # Curvature rate with controlsd limit overlay
       ax[1].grid(linewidth=4)
-      ax[1].plot(t_carState, [m.vEgo for m in carState], 'g', label='vEgo', linewidth=6)
-      ax[1].set_ylabel('Velocity (m/s)')
-      ax[1].legend()
+      ax[1].plot(t_curv_rate, curv_rate, label='curvature rate', linewidth=4, alpha=0.8)
+      ax[1].axhline(y=controlsd_limit_up, color='green', linestyle='--', linewidth=4,
+                     label=f'controlsd limit up ({controlsd_limit_up:.4f})')
+      ax[1].axhline(y=-controlsd_limit_up, color='green', linestyle='--', linewidth=4)
+      ax[1].axhline(y=controlsd_limit_down, color='orange', linestyle='--', linewidth=4,
+                     label=f'controlsd limit down ({controlsd_limit_down:.4f})')
+      ax[1].axhline(y=-controlsd_limit_down, color='orange', linestyle='--', linewidth=4)
+      ax[1].set_ylabel('Curvature rate (1/m/s)')
+      ax[1].legend(prop={'size': 25})
 
-      ax[2].plot(t_carState, [m.steeringPressed for m in carState], label='steeringPressed', linewidth=6)
-      ax[3].plot(t_carControl, latActive, label='latActive', linewidth=6)
-      for i in (2, 3):
+      ax[2].grid(linewidth=4)
+      ax[2].plot(t_carState, [m.vEgo for m in carState], 'g', label='vEgo', linewidth=6)
+      ax[2].set_ylabel('Velocity (m/s)')
+      ax[2].legend()
+
+      ax[3].plot(t_carState, [m.steeringPressed for m in carState], label='steeringPressed', linewidth=6)
+      ax[4].plot(t_carControl, latActive, label='latActive', linewidth=6)
+      for i in (3, 4):
         ax[i].set_yticks([0, 1], minor=False)
         ax[i].set_ylim(-1, 2)
         ax[i].legend()
@@ -185,7 +272,7 @@ def report(platform, route, _description, CP, ID, maneuvers):
       builder.append("</details>\n")
 
   summary = ["<h2>Summary</h2>\n"]
-  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost']
+  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost', 'cross (up)', 'cross (down)']
   table = []
   for description, runs in maneuvers:
     scores = maneuver_scores[description]
@@ -195,6 +282,11 @@ def report(platform, route, _description, CP, ID, maneuvers):
       mean_cost = np.mean([s['total_cost'] for s in scores])
       row.append(colored(f'{mean_rmse_km:.2f}', rmse_rating(mean_rmse_km)))
       row.append(colored(f'{mean_cost:.4f}', cost_rating(mean_cost)))
+      # Cross times
+      all_up = [t for s in scores for t in s.get('cross_up', [])]
+      all_down = [t for s in scores for t in s.get('cross_down', [])]
+      row.append(f'{np.mean(all_up):.3f}s' if all_up else '-')
+      row.append(f'{np.mean(all_down):.3f}s' if all_down else '-')
     table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
 

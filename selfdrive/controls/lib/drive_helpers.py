@@ -11,6 +11,7 @@ MAX_VEL_ERR = 5.0  # m/s
 
 # EU guidelines
 MAX_LATERAL_JERK = 5.0  # m/s^3
+MAX_LATERAL_JERK_DOWN = 10.0  # m/s^3, wind-down (decreasing |curvature|) can be faster
 MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
 
 
@@ -22,10 +23,17 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
   alpha = 1 - np.exp(-dt/tau) if tau > 0 else 1
   return alpha * val + (1 - alpha) * prev_val
 
-def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
+def clip_curvature(v_ego, prev_curvature, new_curvature, roll, max_jerk=None) -> tuple[float, bool]:
   # This function respects ISO lateral jerk and acceleration limits + a max curvature
   v_ego = max(v_ego, MIN_SPEED)
-  max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
+  v_ego_sq = v_ego ** 2
+
+  # Asymmetric jerk: wind-down (decreasing |curvature|) allows faster rate than wind-up
+  jerk_up = max_jerk if max_jerk is not None else MAX_LATERAL_JERK
+  jerk_down = max(jerk_up, MAX_LATERAL_JERK_DOWN)  # wind-down is at least as fast as wind-up
+  winding_down = abs(new_curvature) < abs(prev_curvature)
+  jerk = jerk_down if winding_down else jerk_up
+  max_curvature_rate = jerk / v_ego_sq  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
   new_curvature = np.clip(new_curvature,
                           prev_curvature - max_curvature_rate * DT_CTRL,
                           prev_curvature + max_curvature_rate * DT_CTRL)

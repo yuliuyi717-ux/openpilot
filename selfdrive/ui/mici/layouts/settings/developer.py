@@ -57,6 +57,12 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_maneuver_scripted_toggle = BigToggle("scripted lateral maneuvers",
                                                     initial_state=ui_state.params.get_bool("LateralManeuverScripted"),
                                                     toggle_callback=self._on_lat_maneuver_scripted)
+    self._lat_road_safe_toggle = BigToggle("road-safe step response",
+                                            initial_state=ui_state.params.get_bool("LateralManeuverRoadSafe"),
+                                            toggle_callback=self._on_lat_road_safe)
+    self._lat_jerk_reduced_toggle = BigToggle("reduced lateral jerk (1.5)",
+                                              initial_state=ui_state.params.get_bool("LateralJerkReduced"),
+                                              toggle_callback=self._on_lat_jerk_reduced)
     self._alpha_long_toggle = BigToggle("alpha longitudinal",
                                         initial_state=ui_state.params.get_bool("AlphaLongitudinalEnabled"),
                                         toggle_callback=self._on_alpha_long_enabled)
@@ -72,6 +78,8 @@ class DeveloperLayoutMici(NavScroller):
       self._long_maneuver_toggle,
       self._lat_maneuver_toggle,
       self._lat_maneuver_scripted_toggle,
+      self._lat_road_safe_toggle,
+      self._lat_jerk_reduced_toggle,
       self._alpha_long_toggle,
       self._debug_mode_toggle,
     ])
@@ -84,12 +92,15 @@ class DeveloperLayoutMici(NavScroller):
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("LateralManeuverScripted", self._lat_maneuver_scripted_toggle),
+      ("LateralManeuverRoadSafe", self._lat_road_safe_toggle),
+      ("LateralJerkReduced", self._lat_jerk_reduced_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._debug_mode_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
     release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle,
-                                self._lat_maneuver_scripted_toggle, self._alpha_long_toggle)
+                                self._lat_maneuver_scripted_toggle, self._lat_road_safe_toggle,
+                                self._lat_jerk_reduced_toggle, self._alpha_long_toggle)
     engaged_blocked_toggles = (self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle)
 
     # Hide non-release toggles on release builds
@@ -148,6 +159,8 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_maneuver_toggle.set_checked(False)
     ui_state.params.put_bool("LateralManeuverScripted", False)
     self._lat_maneuver_scripted_toggle.set_checked(False)
+    ui_state.params.put_bool("LateralManeuverRoadSafe", False)
+    self._lat_road_safe_toggle.set_checked(False)
 
   def _on_long_maneuver_mode(self, state: bool):
     ui_state.params.put_bool("LongitudinalManeuverMode", state)
@@ -157,6 +170,8 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_maneuver_toggle.set_checked(False)
     ui_state.params.put_bool("LateralManeuverScripted", False)
     self._lat_maneuver_scripted_toggle.set_checked(False)
+    ui_state.params.put_bool("LateralManeuverRoadSafe", False)
+    self._lat_road_safe_toggle.set_checked(False)
     restart_needed_callback(state)
 
   def _on_lat_maneuver_mode(self, state: bool):
@@ -170,6 +185,8 @@ class DeveloperLayoutMici(NavScroller):
     else:
       ui_state.params.put_bool("LateralManeuverScripted", False)
       self._lat_maneuver_scripted_toggle.set_checked(False)
+      ui_state.params.put_bool("LateralManeuverRoadSafe", False)
+      self._lat_road_safe_toggle.set_checked(False)
     restart_needed_callback(state)
 
   def _on_lat_maneuver_scripted(self, state: bool):
@@ -181,6 +198,25 @@ class DeveloperLayoutMici(NavScroller):
       self._joystick_toggle.set_checked(False)
       ui_state.params.put_bool("LongitudinalManeuverMode", False)
       self._long_maneuver_toggle.set_checked(False)
+      ui_state.params.put_bool("LateralManeuverRoadSafe", False)
+      self._lat_road_safe_toggle.set_checked(False)
+    restart_needed_callback(state)
+
+  def _on_lat_jerk_reduced(self, state: bool):
+    ui_state.params.put_bool("LateralJerkReduced", state)
+    restart_needed_callback(state)
+
+  def _on_lat_road_safe(self, state: bool):
+    ui_state.params.put_bool("LateralManeuverRoadSafe", state)
+    if state:
+      ui_state.params.put_bool("LateralManeuverMode", True)
+      self._lat_maneuver_toggle.set_checked(True)
+      ui_state.params.put_bool("JoystickDebugMode", False)
+      self._joystick_toggle.set_checked(False)
+      ui_state.params.put_bool("LongitudinalManeuverMode", False)
+      self._long_maneuver_toggle.set_checked(False)
+      ui_state.params.put_bool("LateralManeuverScripted", False)
+      self._lat_maneuver_scripted_toggle.set_checked(False)
     restart_needed_callback(state)
 
   def _on_alpha_long_enabled(self, state: bool):
