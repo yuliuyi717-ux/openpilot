@@ -87,7 +87,13 @@ def max_curvature_for_speed(v_ego: float) -> float:
 _target = 3.0   # m/s (6.7 mph), commanded via desiredSpeed
 _kstep = 0.06   # 1/m (R=16.7m), a_lat=1.5 m/s² at 5 m/s
 _krev = 0.04    # 1/m (R=25m), a_lat=1.0 m/s² at 5 m/s
+_kmax_eps = 0.5 # 1/m, extreme curvature to saturate EPS (clip_curvature limits actual rate)
 PARKING_LOT_MANEUVERS = [
+  # EPS saturation pulses (0.7s, extreme curvature — reveals max EPS rate)
+  Maneuver("EPS max R", 2.0, 5.0, 0.7, lambda t, _kmax, k=_kmax_eps: k, target_speed=_target),
+  Maneuver("EPS max L", 2.0, 5.0, 0.7, lambda t, _kmax, k=_kmax_eps: -k, target_speed=_target),
+  Maneuver("EPS max R", 2.0, 5.0, 0.7, lambda t, _kmax, k=_kmax_eps: k, target_speed=_target),
+  Maneuver("EPS max L", 2.0, 5.0, 0.7, lambda t, _kmax, k=_kmax_eps: -k, target_speed=_target),
   # Step up: 0.3s baseline, then step to κ for 1.2s (disp~1.1m)
   Maneuver("Step up", 2.0, 5.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
   Maneuver("Step up", 2.0, 5.0, 1.5, lambda t, _kmax, k=_kstep: 0.0 if t < 0.3 else k, target_speed=_target),
