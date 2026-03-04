@@ -17,62 +17,12 @@ from openpilot.tools.lib.logreader import LogReader
 from openpilot.system.hardware.hw import Paths
 
 
-RATING_COLORS = {'excellent': '#2e7d32', 'good': '#558b2f', 'fair': '#f57f17', 'poor': '#c62828'}
+# Maneuvers where cross-time circles make sense (discrete step transitions)
+_STEP_KEYWORDS = ('Step', 'Reversal', 'Multi-step', 'Pulse')
 
 
-def rmse_rating(rmse_km):
-  if rmse_km < 0.5:
-    return 'excellent'
-  if rmse_km < 1.0:
-    return 'good'
-  if rmse_km < 2.0:
-    return 'fair'
-  return 'poor'
-
-
-def cost_rating(cost):
-  if cost < 5:
-    return 'excellent'
-  if cost < 20:
-    return 'good'
-  if cost < 50:
-    return 'fair'
-  return 'poor'
-
-
-def colored(value, rating):
-  return f'<span style="color: {RATING_COLORS[rating]}; font-weight: bold">{value}</span>'
-
-
-def _rating_cell(label, rating):
-  return f'<td style="padding: 4px 12px; color: {RATING_COLORS[rating]}">{label}</td>'
-
-
-def _build_explainer():
-  _p = "style='padding: 4px 12px;'"
-  rating_rows = [
-    ('&lt; 0.5 1/km', 'Excellent', 'excellent', '&lt; 5', 'Excellent', 'excellent'),
-    ('0.5 &ndash; 1.0', 'Good', 'good', '5 &ndash; 20', 'Good', 'good'),
-    ('1.0 &ndash; 2.0', 'Fair', 'fair', '20 &ndash; 50', 'Fair', 'fair'),
-    ('&gt; 2.0', 'Poor', 'poor', '&gt; 50', 'Poor', 'poor'),
-  ]
-  parts = [
-    "<details open><summary><h3 style='display: inline-block;'>Scoring</h3></summary>",
-    "<table style='border-collapse: collapse; margin: 10px 0;'>",
-    f"<tr><td {_p}><b>RMSE (1/km)</b></td><td {_p}>Curvature tracking error. Lower is better.</td></tr>",
-    f"<tr><td {_p}><b>Cost</b></td>",
-    f"<td {_p}>Controls challenge score (a_lat = &kappa; &times; v&sup2;). Lower is better.</td></tr>",
-    "</table>",
-    "<table style='border-collapse: collapse; margin: 10px 0;'>",
-    f"<tr><th {_p}>RMSE</th><th {_p}>Quality</th><th {_p}>Cost</th><th {_p}>Quality</th></tr>",
-  ]
-  for r, rl, rc, c, cl, cc in rating_rows:
-    parts.append(f"<tr>{_rating_cell(r, rc)}{_rating_cell(rl, rc)}{_rating_cell(c, cc)}{_rating_cell(cl, cc)}</tr>")
-  parts.append("</table></details>\n")
-  return "\n".join(parts)
-
-
-SCORE_EXPLAINER = _build_explainer()
+def _is_step_maneuver(description):
+  return any(kw in description for kw in _STEP_KEYWORDS)
 
 
 def compute_cross_times(t_plan, desired_plan, t_cs, actual_cs):
@@ -144,7 +94,14 @@ def report(platform, route, _description, CP, ID, maneuvers):
   if _description is not None:
     builder.append(f"<h3>Description: {_description}</h3>\n")
   builder.append(f"<details><summary><h3 style='display: inline-block;'>CarParams</h3></summary><pre>{format_car_params(CP)}</pre></details>\n")
-  builder.append(SCORE_EXPLAINER)
+  _p = "style='padding: 4px 12px;'"
+  builder.append(
+    "<details open><summary><h3 style='display: inline-block;'>Scoring</h3></summary>" +
+    "<table style='border-collapse: collapse; margin: 10px 0;'>" +
+    f"<tr><td {_p}><b>RMSE (1/m)</b></td><td {_p}>Curvature tracking error. Lower is better.</td></tr>" +
+    f"<tr><td {_p}><b>Cost</b></td>" +
+    f"<td {_p}>Controls challenge score (a_lat = &kappa; &times; v&sup2;). Lower is better.</td></tr>" +
+    "</table></details>\n")
   builder.append('{ summary }')  # to be replaced below
   for description, runs in maneuvers:
     print(f'plotting maneuver: {description}, runs: {len(runs)}')
@@ -193,23 +150,23 @@ def report(platform, route, _description, CP, ID, maneuvers):
       score = compute_score(desired_arr[mask], actual_arr[mask], dt, v_ego_arr[mask])
       rmse = score.get("tracking_rmse", float('nan'))
       total = score["total_cost"]
-      rmse_km = rmse * 1000
-      rmse_str = colored(f'{rmse_km:.2f} 1/km', rmse_rating(rmse_km))
-      cost_str = colored(f'{total:.4f}', cost_rating(total))
       tracking = score["tracking_cost"]
       jerk = score["jerk_cost"]
-      # Curvature cross time
-      cross_times = compute_cross_times(t_lateralPlan, [m.desiredCurvature for m in lateralPlan],
-                                         t_controlsState, [m.curvature for m in controlsState])
-      cross_up = [c['time'] for c in cross_times if c['direction'] == 'up' and np.isfinite(c['time'])]
-      cross_down = [c['time'] for c in cross_times if c['direction'] == 'down' and np.isfinite(c['time'])]
+      # Curvature cross time (only for step-type maneuvers)
+      cross_up = []
+      cross_down = []
       cross_str = ''
-      if cross_up:
-        cross_str += f', cross(up): {np.mean(cross_up):.3f}s'
-      if cross_down:
-        cross_str += f', cross(down): {np.mean(cross_down):.3f}s'
+      if _is_step_maneuver(description):
+        cross_times = compute_cross_times(t_lateralPlan, [m.desiredCurvature for m in lateralPlan],
+                                           t_controlsState, [m.curvature for m in controlsState])
+        cross_up = [c['time'] for c in cross_times if c['direction'] == 'up' and np.isfinite(c['time'])]
+        cross_down = [c['time'] for c in cross_times if c['direction'] == 'down' and np.isfinite(c['time'])]
+        if cross_up:
+          cross_str += f', cross(up): {np.mean(cross_up):.3f}s'
+        if cross_down:
+          cross_str += f', cross(down): {np.mean(cross_down):.3f}s'
 
-      builder.append(f'<h3 style="font-weight: normal">RMSE: {rmse_str}, cost: {cost_str}'
+      builder.append(f'<h3 style="font-weight: normal">RMSE: {rmse:.4f} 1/m, cost: {total:.4f}'
                      + f' <small>(tracking: {tracking:.2f}, jerk: {jerk:.2f}{cross_str})</small></h3>')
       if maneuver_valid:
         score['cross_up'] = cross_up
@@ -237,6 +194,31 @@ def report(platform, route, _description, CP, ID, maneuvers):
       ax[0].plot(t_controlsState, [m.curvature for m in controlsState], label='actualCurvature', linewidth=6)
       ax[0].set_ylabel('Curvature (1/m)')
       ax[0].legend(prop={'size': 30})
+
+      # Draw circles at threshold crossing points (only for step-type maneuvers)
+      if _is_step_maneuver(description):
+        desired_plan_arr = np.array([m.desiredCurvature for m in lateralPlan])
+        t_plan_arr = np.array(t_lateralPlan)
+        actual_cs_arr = np.array([m.curvature for m in controlsState])
+        t_cs_arr_plot = np.array(t_controlsState)
+        diffs_plot = np.abs(np.diff(desired_plan_arr))
+        step_indices_plot = np.where(diffs_plot > 0.0002)[0]
+        for idx in step_indices_plot:
+          step_time = t_plan_arr[idx + 1]
+          target = desired_plan_arr[idx + 1]
+          cs_start = np.searchsorted(t_cs_arr_plot, step_time)
+          if cs_start >= len(actual_cs_arr):
+            continue
+          actual_at_step = actual_cs_arr[max(0, cs_start - 1)]
+          search_window = actual_cs_arr[cs_start:]
+          search_times = t_cs_arr_plot[cs_start:]
+          if target > actual_at_step:
+            crossings = np.where(search_window >= target)[0]
+          else:
+            crossings = np.where(search_window <= target)[0]
+          if len(crossings) > 0:
+            cx_t = search_times[crossings[0]]
+            ax[0].plot(cx_t, target, marker='o', markersize=50, markeredgewidth=7, markeredgecolor='black', markerfacecolor='None')
 
       # Curvature rate with controlsd limit overlay
       ax[1].grid(linewidth=4)
@@ -273,32 +255,23 @@ def report(platform, route, _description, CP, ID, maneuvers):
       builder.append("</details>\n")
 
   summary = ["<h2>Summary</h2>\n"]
-  cols = ['maneuver', 'runs', 'mean RMSE (1/km)', 'mean cost', 'rise time', 'fall time']
+  cols = ['maneuver', 'runs', 'mean RMSE (1/m)', 'mean cost', 'rise time', 'fall time']
   table = []
   for description, runs in maneuvers:
     scores = maneuver_scores[description]
     row = [description, len(runs)]
     if scores:
-      mean_rmse_km = np.mean([s.get('tracking_rmse', float('nan')) for s in scores]) * 1000
+      mean_rmse = np.mean([s.get('tracking_rmse', float('nan')) for s in scores])
       mean_cost = np.mean([s['total_cost'] for s in scores])
-      row.append(colored(f'{mean_rmse_km:.2f}', rmse_rating(mean_rmse_km)))
-      row.append(colored(f'{mean_cost:.4f}', cost_rating(mean_cost)))
-      # Cross times (rise/fall) with std for repeatability
+      row.append(f'{mean_rmse:.4f}')
+      row.append(f'{mean_cost:.4f}')
+      # Cross times (rise/fall)
       all_up = [t for s in scores for t in s.get('cross_up', [])]
       all_down = [t for s in scores for t in s.get('cross_down', [])]
-      if all_up:
-        row.append(f'{np.mean(all_up):.3f}s \u00b1 {np.std(all_up):.3f}' if len(all_up) > 1 else f'{all_up[0]:.3f}s')
-      else:
-        row.append('-')
-      if all_down:
-        row.append(f'{np.mean(all_down):.3f}s \u00b1 {np.std(all_down):.3f}' if len(all_down) > 1 else f'{all_down[0]:.3f}s')
-      else:
-        row.append('-')
+      row.append(f'{np.mean(all_up):.3f}s' if all_up else '-')
+      row.append(f'{np.mean(all_down):.3f}s' if all_down else '-')
     table.append(row)
   summary.append(tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
-  summary.append("<p style='color: #666; font-size: 0.9em;'>Note: Cost scores reflect controls challenge "
-                 "(a_lat = &kappa; &times; v&sup2;) and may show &ldquo;poor&rdquo; for road-safe maneuvers "
-                 "due to low-curvature calibration. For road-safe profiling, rise/fall time is the primary metric.</p>\n")
 
   sum_idx = builder.index('{ summary }')
   builder[sum_idx:sum_idx + 1] = summary
