@@ -182,6 +182,14 @@ _dkd50 = 0.00045
 _dkd60 = 0.0003
 _dkd70 = 0.0002
 
+# EPS saturation delta for road-safe mode — extreme curvature delta to max out EPS rate.
+# clip_curvature limits the actual ramp rate, so this is safe. 0.7s duration.
+_dk_eps30 = 0.05   # at 30 mph: a_lat=9.0 m/s² (clipped to 3.0 by controlsd)
+_dk_eps40 = 0.03   # at 40 mph: a_lat=9.6 m/s² (clipped)
+_dk_eps50 = 0.02   # at 50 mph: a_lat=10.0 m/s² (clipped)
+_dk_eps60 = 0.014  # at 60 mph: a_lat=10.0 m/s² (clipped)
+_dk_eps70 = 0.01   # at 70 mph: a_lat=9.8 m/s² (clipped)
+
 # POC staircase amplitudes at 50 mph — bottleneck identification.
 # At 50 mph (v²=502): controlsd wind-up rate = 5.0/502 = 0.00996 1/m/s
 #   1x: dk=0.0006, controlsd ramp 60ms,  a_lat=0.30 m/s², disp=0.22m
@@ -298,6 +306,8 @@ POC_MANEUVERS = (
 # 30 mph: 12.0-16.0 m/s, 40 mph: 16.0-20.0 m/s, 50 mph: 20.0-25.0 m/s, 60 mph: 25.0-29.0 m/s, 70 mph: 29.0-34.0 m/s
 ROAD_SAFE_MANEUVERS = [
   # --- 30 mph ---
+  Maneuver("EPS max R 30mph", 12.0, 16.0, 0.7, lambda t, _k, dk=_dk_eps30: dk, relative=True),
+  Maneuver("EPS max L 30mph", 12.0, 16.0, 0.7, lambda t, _k, dk=_dk_eps30: -dk, relative=True),
   Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 30mph", 12.0, 16.0, 1.5, lambda t, _k, dk=_dk30: 0.0 if t < 0.3 else dk, relative=True),
@@ -326,6 +336,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Chirp 0.1-2Hz 30mph", 12.0, 16.0, 30.0, _chirp_30, relative=True),
   Maneuver("Staircase 30mph", 12.0, 16.0, 10.0, _staircase_30, relative=True),
   # --- 40 mph ---
+  Maneuver("EPS max R 40mph", 16.0, 20.0, 0.7, lambda t, _k, dk=_dk_eps40: dk, relative=True),
+  Maneuver("EPS max L 40mph", 16.0, 20.0, 0.7, lambda t, _k, dk=_dk_eps40: -dk, relative=True),
   Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 40mph", 16.0, 20.0, 1.5, lambda t, _k, dk=_dk40: 0.0 if t < 0.3 else dk, relative=True),
@@ -354,6 +366,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Chirp 0.1-2Hz 40mph", 16.0, 20.0, 30.0, _chirp_40, relative=True),
   Maneuver("Staircase 40mph", 16.0, 20.0, 10.0, _staircase_40, relative=True),
   # --- 50 mph ---
+  Maneuver("EPS max R 50mph", 20.0, 25.0, 0.7, lambda t, _k, dk=_dk_eps50: dk, relative=True),
+  Maneuver("EPS max L 50mph", 20.0, 25.0, 0.7, lambda t, _k, dk=_dk_eps50: -dk, relative=True),
   Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 50mph", 20.0, 25.0, 1.5, lambda t, _k, dk=_dk50: 0.0 if t < 0.3 else dk, relative=True),
@@ -382,6 +396,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Chirp 0.1-2Hz 50mph", 20.0, 25.0, 30.0, _chirp_50, relative=True),
   Maneuver("Staircase 50mph", 20.0, 25.0, 10.0, _staircase_50, relative=True),
   # --- 60 mph ---
+  Maneuver("EPS max R 60mph", 25.0, 29.0, 0.7, lambda t, _k, dk=_dk_eps60: dk, relative=True),
+  Maneuver("EPS max L 60mph", 25.0, 29.0, 0.7, lambda t, _k, dk=_dk_eps60: -dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 60mph", 25.0, 29.0, 1.5, lambda t, _k, dk=_dk60: 0.0 if t < 0.3 else dk, relative=True),
@@ -410,6 +426,8 @@ ROAD_SAFE_MANEUVERS = [
   Maneuver("Chirp 0.1-2Hz 60mph", 25.0, 29.0, 30.0, _chirp_60, relative=True),
   Maneuver("Staircase 60mph", 25.0, 29.0, 10.0, _staircase_60, relative=True),
   # --- 70 mph ---
+  Maneuver("EPS max R 70mph", 29.0, 34.0, 0.7, lambda t, _k, dk=_dk_eps70: dk, relative=True),
+  Maneuver("EPS max L 70mph", 29.0, 34.0, 0.7, lambda t, _k, dk=_dk_eps70: -dk, relative=True),
   Maneuver("Step up 70mph", 29.0, 34.0, 1.5, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 70mph", 29.0, 34.0, 1.5, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk, relative=True),
   Maneuver("Step up 70mph", 29.0, 34.0, 1.5, lambda t, _k, dk=_dk70: 0.0 if t < 0.3 else dk, relative=True),
